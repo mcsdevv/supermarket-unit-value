@@ -3,17 +3,32 @@ name: Release
 on:
   push:
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      action:
+        description: Check Chrome Web Store credentials, or publish an existing release
+        required: true
+        type: choice
+        options:
+          - check
+          - publish
+        default: check
+      tag:
+        description: Release tag to publish (publish only), e.g. v1.4.4
+        required: false
+        type: string
 
 permissions:
   contents: write
   issues: write
   pull-requests: write
+  id-token: write
 
 jobs:
   release:
     name: Release
     runs-on: ubuntu-latest
-    if: "!contains(github.event.head_commit.message, '[skip ci]')"
+    if: github.event_name == 'push' && !contains(github.event.head_commit.message, '[skip ci]')
     steps:
       - uses: actions/checkout@v4
         with:
@@ -35,6 +50,81 @@ jobs:
         run: bun run test
 
       - name: Release
+        id: release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: bunx semantic-release
+
+      - name: Authenticate to Google Cloud
+        id: google-auth
+        if: >-
+          steps.release.outputs.released == 'true' &&
+          vars.CWS_PUBLISHER_ID != '' &&
+          vars.CWS_WORKLOAD_IDENTITY_PROVIDER != '' &&
+          vars.CWS_SERVICE_ACCOUNT != ''
+        uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ vars.CWS_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.CWS_SERVICE_ACCOUNT }}
+          token_format: access_token
+          access_token_scopes: https://www.googleapis.com/auth/chromewebstore
+          create_credentials_file: false
+
+      - name: Publish to Chrome Web Store
+        if: steps.release.outputs.released == 'true'
+        env:
+          CWS_ACCESS_TOKEN: ${{ steps.google-auth.outputs.access_token }}
+          CWS_PUBLISHER_ID: ${{ vars.CWS_PUBLISHER_ID }}
+          CWS_WORKLOAD_IDENTITY_PROVIDER: ${{ vars.CWS_WORKLOAD_IDENTITY_PROVIDER }}
+          CWS_SERVICE_ACCOUNT: ${{ vars.CWS_SERVICE_ACCOUNT }}
+        run: node scripts/publish-chrome-web-store.mjs --publish --zip supermarket-unit-value.zip
+
+  chrome-web-store:
+    name: Chrome Web Store (manual)
+    runs-on: ubuntu-latest
+    if: github.event_name == 'workflow_dispatch'
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@v2
+
+      - name: Authenticate to Google Cloud
+        id: google-auth
+        if: >-
+          vars.CWS_PUBLISHER_ID != '' &&
+          vars.CWS_WORKLOAD_IDENTITY_PROVIDER != '' &&
+          vars.CWS_SERVICE_ACCOUNT != ''
+        uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ vars.CWS_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.CWS_SERVICE_ACCOUNT }}
+          token_format: access_token
+          access_token_scopes: https://www.googleapis.com/auth/chromewebstore
+          create_credentials_file: false
+
+      - name: Download release zip
+        if: inputs.action == 'publish'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CWS_TAG: ${{ inputs.tag }}
+        run: gh release download "$CWS_TAG" --repo "${{ github.repository }}" --pattern supermarket-unit-value.zip
+
+      - name: Check credentials or publish release
+        env:
+          CWS_MANUAL_ACTION: ${{ inputs.action }}
+          CWS_TAG: ${{ inputs.tag }}
+          CWS_ACCESS_TOKEN: ${{ steps.google-auth.outputs.access_token }}
+          CWS_PUBLISHER_ID: ${{ vars.CWS_PUBLISHER_ID }}
+          CWS_WORKLOAD_IDENTITY_PROVIDER: ${{ vars.CWS_WORKLOAD_IDENTITY_PROVIDER }}
+          CWS_SERVICE_ACCOUNT: ${{ vars.CWS_SERVICE_ACCOUNT }}
+        run: |
+          if [ "$CWS_MANUAL_ACTION" = "check" ]; then
+            bun scripts/publish-chrome-web-store.mjs --check --manual
+          else
+            bun scripts/publish-chrome-web-store.mjs --publish --zip supermarket-unit-value.zip --tag "$CWS_TAG" --manual
+          fi
