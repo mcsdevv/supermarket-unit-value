@@ -8,7 +8,7 @@
       "@semantic-release/exec",
       {
         "prepareCmd": "node scripts/update-manifest-version.mjs ${nextRelease.version} && bun run build:prod && cd dist && zip -r ../supermarket-unit-value.zip .",
-        "successCmd": "echo 'released=true' >> \"${GITHUB_OUTPUT:-/dev/null}\""
+        "successCmd": "if [ -n \"$GITHUB_OUTPUT\" ]; then echo 'released=true' >> \"$GITHUB_OUTPUT\"; fi"
       }
     ],
     [

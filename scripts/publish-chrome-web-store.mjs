@@ -265,7 +265,11 @@ export async function main({
         (options.tag ? ` (tag ${options.tag})` : ""),
     );
     for (const warning of published.warningInfo?.warnings ?? []) {
-      logger.warn(`Chrome Web Store warning: ${warning.message ?? JSON.stringify(warning)}`);
+      logger.warn(
+        `Chrome Web Store warning (${warning.reason ?? "unknown"}): ${
+          warning.description ?? JSON.stringify(warning)
+        }`,
+      );
     }
     return 0;
   } catch (error) {

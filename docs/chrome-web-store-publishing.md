@@ -24,7 +24,7 @@ own error message in the log.
 
 ## One-time setup
 
-1. In the Developer Dashboard, open **Account → Publisher settings** and copy
+1. In the Developer Dashboard, open **Publisher → Settings** and copy
    your **Publisher ID** (it looks like
    `a1b2c3d4-e5f6-7890-abcd-ef1234567890`). Keep it in a note for step 5.
 2. Open
@@ -36,9 +36,12 @@ own error message in the log.
    exists instead of creating duplicates. The script uses a Google Cloud
    project called `supermarket-unit-value-cws`. If it stops and says that ID
    is taken by someone else, type `export PROJECT_ID=some-other-id`, press
-   Enter, then paste and run the script again.
+   Enter, then paste and run the script again. The script runs inside
+   parentheses, so if anything fails it stops with its error message visible
+   instead of closing your Cloud Shell session.
 
    ```bash
+   (
    set -euo pipefail
 
    PROJECT_ID="${PROJECT_ID:-supermarket-unit-value-cws}"
@@ -140,6 +143,7 @@ own error message in the log.
    echo "     CWS_SERVICE_ACCOUNT            = ${SA_EMAIL}"
    echo "     CWS_PUBLISHER_ID               = <Publisher ID from step 1 of the guide>"
    echo ""
+   )
    ```
 
 4. In the Developer Dashboard, go to **Account** and add the service account

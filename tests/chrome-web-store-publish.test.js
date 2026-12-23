@@ -327,7 +327,20 @@ test("main --publish uploads the zip and submits it for review", async () => {
     const logger = captureLogger();
     const { calls, fetchFn } = stubFetch([
       { status: 200, body: { uploadState: "SUCCEEDED", crxVersion: "1.4.4" } },
-      { status: 200, body: { state: "PENDING_REVIEW", warningInfo: { warnings: [] } } },
+      {
+        status: 200,
+        body: {
+          state: "PENDING_REVIEW",
+          warningInfo: {
+            warnings: [
+              {
+                reason: "EXAMPLE_WARNING_REASON",
+                description: "The package could not be fully validated.",
+              },
+            ],
+          },
+        },
+      },
     ]);
     const code = await lib.main({
       argv: ["--publish", "--zip", zipPath, "--tag", "v1.4.4", "--manual"],
@@ -341,6 +354,10 @@ test("main --publish uploads the zip and submits it for review", async () => {
     const output = logger.lines.join("\n");
     assert.match(output, /Uploaded to Chrome Web Store: version 1\.4\.4/);
     assert.match(output, /Submitted for review: PENDING_REVIEW \(tag v1\.4\.4\)/);
+    assert.match(
+      output,
+      /Chrome Web Store warning \(EXAMPLE_WARNING_REASON\): The package could not be fully validated\./,
+    );
     assert.ok(!output.includes(TOKEN), "token must never be printed");
   });
 });
