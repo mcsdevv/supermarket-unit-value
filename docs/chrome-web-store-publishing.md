@@ -133,7 +133,7 @@ own error message in the log.
    echo ""
    echo "Done with Google Cloud. Now paste exactly these things:"
    echo ""
-   echo "1) Chrome Web Store Developer Dashboard -> Account:"
+   echo "1) Chrome Web Store Developer Dashboard -> Publisher -> Settings:"
    echo "   add this service account email:"
    echo "     ${SA_EMAIL}"
    echo ""
@@ -146,7 +146,7 @@ own error message in the log.
    )
    ```
 
-4. In the Developer Dashboard, go to **Account** and add the service account
+4. In the Developer Dashboard, go to **Publisher → Settings** and add the service account
    email the script printed, then save. This is the only store setting you
    need to touch, and it is what gives the automated runs permission to
    publish. Google allows only one service account per publisher account: if
