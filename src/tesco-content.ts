@@ -19,7 +19,14 @@ import type { SortableProduct } from "./types";
   const UNIT_PRICE_SELECTOR = '[class*="price__subtext"]';
   const CLUBCARD_UNIT_PRICE_SELECTOR = '[class*="value-bar__content-subtext"]';
   const PRODUCT_LIST_SELECTORS = ['[data-auto="product-list"]', "#list-content", "ul.product-list"];
-  const DROPDOWN_LABEL_SELECTOR = ".ddsweb-dropdown__select-span";
+  // Tesco's sort control is now a DDS listbox button + menu, not a <select>.
+  // The button (#sort-dropdown) opens a listbox menu (#sort-dropdown-menu)
+  // Containing button[role="option"] children (ids ...-option-<value>).
+  // The only <select> left on PLPs is the result-count page-size selector.
+  // There is therefore no native sort <select> path to keep.
+  const SORT_BUTTON_SELECTOR = '#sort-dropdown, [data-testid="sort-dropdown"]';
+  const SORT_MENU_SELECTOR = "#sort-dropdown-menu";
+  const VALUE_OPTION_ELEMENT_ID = `sort-dropdown-menu-option-${VALUE_OPTION_ID}`;
 
   // --- Extraction ---
 
@@ -52,49 +59,16 @@ import type { SortableProduct } from "./types";
 
   // --- DOM finders ---
 
-  function findSortDropdown(): HTMLSelectElement | null {
-    // Strategy 1: data-auto or id containing "sort"
-    let select = document.querySelector<HTMLSelectElement>(
-      'select[id*="sort" i], select[data-auto*="sort" i]',
-    );
-    if (select) {
-      return select;
-    }
-
-    // Strategy 2: select near "Sort by" label text
-    const textNodes = document.querySelectorAll("label, span, div, p");
-    for (const node of textNodes) {
-      if (
-        node.childElementCount === 0 &&
-        node.textContent?.trim().toLowerCase().includes("sort by")
-      ) {
-        const parent = node.closest("div, form, fieldset, section");
-        if (parent) {
-          select = parent.querySelector<HTMLSelectElement>("select");
-          if (select) {
-            return select;
-          }
-        }
-      }
-    }
-
-    // Strategy 3: select with sorting-related options
-    const selects = document.querySelectorAll<HTMLSelectElement>("select");
-    for (const sel of selects) {
-      const optTexts = [...sel.options].map((o) => o.textContent?.toLowerCase() ?? "");
-      if (optTexts.some((t) => t.includes("relevance") || t.includes("price"))) {
-        return sel;
-      }
-    }
-
-    return null;
+  function findSortButton(): HTMLButtonElement | null {
+    return document.querySelector<HTMLButtonElement>(SORT_BUTTON_SELECTOR);
   }
 
-  function updateDropdownLabel(select: HTMLSelectElement, text: string): void {
-    const label = select.parentElement?.querySelector(DROPDOWN_LABEL_SELECTOR);
-    if (label) {
-      label.textContent = text;
-    }
+  function getSortMenu(): Element | null {
+    return document.querySelector(SORT_MENU_SELECTOR);
+  }
+
+  function updateSortButtonLabel(text: string): void {
+    findSortButton()?.setAttribute("aria-label", `Sort products: ${text}`);
   }
 
   function getProductList(): HTMLElement | null {
@@ -164,14 +138,18 @@ import type { SortableProduct } from "./types";
       }
     } finally {
       if (observerToResume && valueSortActive) {
-        const currentList = getProductList();
-        if (currentList) {
-          observerToResume.observe(currentList, { childList: true });
-        }
+        observerToResume.observe(document.body, { childList: true, subtree: true });
       }
     }
 
     console.log(`${LOG_PREFIX} Sorted ${sortable.length} products by unit price`);
+  }
+
+  function activateValueSort(): void {
+    valueSortActive = true;
+    updateSortButtonLabel(VALUE_OPTION_TEXT);
+    sortByUnitPrice();
+    observeProductList();
   }
 
   // --- Observers ---
@@ -188,20 +166,38 @@ import type { SortableProduct } from "./types";
     }
     clearPendingProductSort();
 
+    // Body-level observer: React may replace the whole list node on re-render.
+    // An observer on the old node would watch a detached subtree forever.
+    // Re-query the current list per batch and react only to its mutations.
     productObserver = new MutationObserver((mutations) => {
-      const hasNewProducts = mutations.some(
-        (m) => m.addedNodes.length > 0 && m.type === "childList",
-      );
+      if (!valueSortActive) {
+        return;
+      }
+      const currentList = getProductList();
+      if (!currentList) {
+        return;
+      }
+      const hasNewProducts = mutations.some((m) => {
+        if (m.type !== "childList" || m.addedNodes.length === 0) {
+          return false;
+        }
+        if (m.target === currentList || currentList.contains(m.target as Node)) {
+          return true;
+        }
+        return [...m.addedNodes].some(
+          (n) => n === currentList || (n instanceof Element && n.contains(currentList)),
+        );
+      });
       if (!hasNewProducts) {
         return;
       }
 
-      const select = findSortDropdown();
-      if (!select || select.value !== VALUE_OPTION_ID) {
+      // Throttle, do not debounce: streaming renders keep mutating the grid
+      // For a while, and resetting the timer on every batch would starve
+      // The sort entirely. One scheduled sort covers the whole burst.
+      if (productSortTimeout !== null) {
         return;
       }
-
-      clearPendingProductSort();
       productSortTimeout = setTimeout(() => {
         productSortTimeout = null;
         if (valueSortActive) {
@@ -210,113 +206,187 @@ import type { SortableProduct } from "./types";
       }, 300);
     });
 
-    productObserver.observe(list, { childList: true });
+    productObserver.observe(document.body, { childList: true, subtree: true });
   }
 
-  // --- Injection ---
+  // --- Listbox menu injection ---
 
-  const boundSelects = new WeakSet<HTMLSelectElement>();
+  // Adds (or refreshes) the Value option in the currently open menu.
+  // Cloning a native option button keeps classes and the check icon matching.
+  // Returns false when the menu is closed or absent.
+  function injectValueOption(): boolean {
+    const menu = getSortMenu();
+    if (!menu) {
+      return false;
+    }
 
-  function injectValueOption(
-    select: HTMLSelectElement,
-    { autoActivate = true }: { autoActivate?: boolean } = {},
-  ): void {
-    const hasValueOption = Boolean(select.querySelector(`option[value="${VALUE_OPTION_ID}"]`));
-    if (!hasValueOption) {
-      const option = document.createElement("option");
-      option.value = VALUE_OPTION_ID;
-      option.textContent = VALUE_OPTION_TEXT;
-      select.append(option);
+    let option = menu.querySelector<HTMLElement>(`#${VALUE_OPTION_ELEMENT_ID}`);
+    if (!option) {
+      const template = menu.querySelector<HTMLElement>('[role="option"]');
+      if (!template) {
+        return false;
+      }
+      option = template.cloneNode(true) as HTMLElement;
+      option.id = VALUE_OPTION_ELEMENT_ID;
+
+      // Replace the native label text on the trailing text leaf.
+      // The check icon span is empty or an SVG, so the last text-bearing
+      // Leaf is the option label.
+      const leaves = [...option.querySelectorAll("*")].filter(
+        (el) => el.childElementCount === 0 && el.textContent?.trim(),
+      );
+      const labelEl = leaves.at(-1);
+      if (labelEl) {
+        labelEl.textContent = VALUE_OPTION_TEXT;
+      } else {
+        const span = document.createElement("span");
+        span.textContent = VALUE_OPTION_TEXT;
+        option.append(span);
+      }
+
+      // The clone inherits the template's keyboard-focus styling.
+      // Focus management belongs to Tesco, so drop it from our option.
+      for (const el of [option, ...option.querySelectorAll("*")]) {
+        const stale = Array.from(el.classList).filter((cls) => cls.includes("keyboardFocused"));
+        el.classList.remove(...stale);
+      }
+
+      menu.append(option);
       console.log(`${LOG_PREFIX} Injected "${VALUE_OPTION_TEXT}" sort option`);
     }
 
-    if (!boundSelects.has(select)) {
-      select.addEventListener(
-        "change",
-        (e) => {
-          if (select.value === VALUE_OPTION_ID) {
-            valueSortActive = true;
-            e.stopImmediatePropagation();
-            e.preventDefault();
-            updateDropdownLabel(select, VALUE_OPTION_TEXT);
-            sortByUnitPrice();
-            observeProductList();
-          } else {
-            deactivateValueSort();
-          }
-        },
-        true,
-      );
-      boundSelects.add(select);
+    option.setAttribute("aria-selected", valueSortActive ? "true" : "false");
+    if (valueSortActive) {
+      for (const native of menu.querySelectorAll('[role="option"]')) {
+        if (native.id !== VALUE_OPTION_ELEMENT_ID) {
+          native.setAttribute("aria-selected", "false");
+        }
+      }
+    }
+    syncCheckIcons(menu);
+    return true;
+  }
+
+  // Tesco shows the check icon via a "*_visible" class on the icon span,
+  // toggled by its own render. Keep it in step with aria-selected, which we
+  // manage for the Value option. The class name is derived from whichever
+  // option currently shows it, so hash changes in the prefix still work.
+  function syncCheckIcons(menu: Element): void {
+    const icons = [...menu.querySelectorAll('[class*="checkIcon"]')];
+    const visibleClass = icons
+      .flatMap((icon) => [...icon.classList])
+      .find((cls) => cls.includes("visible"));
+    if (!visibleClass) {
+      return;
+    }
+    for (const icon of icons) {
+      const option = icon.closest('[role="option"]');
+      icon.classList.toggle(visibleClass, option?.getAttribute("aria-selected") === "true");
+    }
+  }
+
+  // Restores Value state after React re-renders.
+  // Re-injects the option into a fresh menu and re-applies the button label.
+  // Mutations only happen when state is actually wrong, so syncing converges.
+  function syncSortMenu(): void {
+    let restored = false;
+    if (valueSortActive) {
+      const button = findSortButton();
+      const expectedLabel = `Sort products: ${VALUE_OPTION_TEXT}`;
+      if (button && button.getAttribute("aria-label") !== expectedLabel) {
+        button.setAttribute("aria-label", expectedLabel);
+        restored = true;
+      }
     }
 
-    if (autoActivate && !valueSortActive) {
-      void (async () => {
-        const autoSort = await getAutoSortSetting();
-        if (!autoSort || valueSortActive) {
-          return;
-        }
-        valueSortActive = true;
-        select.value = VALUE_OPTION_ID;
-        updateDropdownLabel(select, VALUE_OPTION_TEXT);
-        sortByUnitPrice();
-        observeProductList();
-      })();
+    injectValueOption();
+
+    // A re-render that reset the button label may also have reset product order.
+    // Re-sort once when restoring it.
+    // A freshly opened menu missing our option is injection, not a re-render.
+    // Product order is already correct then, so no sort is needed.
+    // After restoration the next sync finds the label right and skips sorting.
+    if (restored) {
+      sortByUnitPrice();
+    }
+  }
+
+  let menuObserver: MutationObserver | null = null;
+
+  function observeSortMenu(): void {
+    if (menuObserver) {
+      menuObserver.disconnect();
+    }
+
+    let syncScheduled = false;
+    menuObserver = new MutationObserver(() => {
+      if (syncScheduled) {
+        return;
+      }
+      syncScheduled = true;
+      queueMicrotask(() => {
+        syncScheduled = false;
+        syncSortMenu();
+      });
+    });
+
+    // Body-level observer is required.
+    // React owns the menu and may replace the button, the menu, or any ancestor.
+    menuObserver.observe(document.body, { childList: true, subtree: true });
+  }
+
+  // Delegated capture-phase handling survives menu re-renders.
+  // The listener lives on document, not on the React-owned option buttons.
+  // Value clicks are stopped before Tesco's handlers run.
+  // A bogus sortBy=value-sort can therefore never leak into Tesco URLs.
+  // Pagination and filter links carry Tesco's real sortBy values.
+  let menuClickBound = false;
+
+  function onSortMenuClick(event: MouseEvent): void {
+    const target = event.target as Element | null;
+    const option = target?.closest?.('[role="option"]');
+    if (!option) {
+      return;
+    }
+    const menu = getSortMenu();
+    if (!menu || !menu.contains(option)) {
+      return;
+    }
+
+    if (option.id === VALUE_OPTION_ELEMENT_ID) {
+      event.stopImmediatePropagation();
+      event.preventDefault();
+      activateValueSort();
+      syncSortMenu();
+      const button = findSortButton();
+      if (button?.getAttribute("aria-expanded") === "true") {
+        button.click();
+      }
+    } else {
+      deactivateValueSort();
     }
   }
 
   // --- Attempt injection ---
 
-  const SORT_SELECT_SELECTOR = 'select[id*="sort" i], select[data-auto*="sort" i]';
-
   let stopSortWatchers: (() => void) | null = null;
   let stopProductListWatch: (() => void) | null = null;
 
-  function bindSortDropdown(select: HTMLSelectElement, source: string): void {
+  function bindSortDropdown(source: string): void {
     console.log(`${LOG_PREFIX} Sort dropdown ${source}`);
-    injectValueOption(select);
-    observeSelectRerender(select);
-    observeLabelRerender();
-  }
 
-  function watchForSortDropdown(): void {
-    let stopSpecificWatch = (): void => {};
-    let stopFallbackWatch = (): void => {};
+    if (!menuClickBound) {
+      document.addEventListener("click", onSortMenuClick, true);
+      menuClickBound = true;
+    }
+    observeSortMenu();
 
-    stopSortWatchers = () => {
-      stopSpecificWatch();
-      stopFallbackWatch();
-      stopSortWatchers = null;
-    };
-
-    const tryInject = (source: string): boolean => {
-      const dropdown = findSortDropdown();
-      if (!dropdown) {
-        return false;
+    void (async () => {
+      const autoSort = await getAutoSortSetting();
+      if (autoSort && !valueSortActive) {
+        activateValueSort();
       }
-
-      if (stopSortWatchers) {
-        stopSortWatchers();
-      }
-      bindSortDropdown(dropdown, `found via ${source}`);
-      return true;
-    };
-
-    // Primary: sort-specific attributes
-    stopSpecificWatch = waitForElement(
-      SORT_SELECT_SELECTOR,
-      () => tryInject("sort selector"),
-      10_000,
-      {
-        logPrefix: LOG_PREFIX,
-      },
-    );
-
-    // Fallback: any select (for pages where sort select lacks sort-specific attrs)
-    stopFallbackWatch = waitForElement("select", () => tryInject("select fallback"), 10_000, {
-      logPrefix: LOG_PREFIX,
-      warnOnTimeout: false,
-    });
+    })();
   }
 
   function attemptInjection(): void {
@@ -325,122 +395,50 @@ import type { SortableProduct } from "./types";
       stopSortWatchers = null;
     }
 
-    const select = findSortDropdown();
-    if (select) {
-      bindSortDropdown(select, "found immediately");
+    if (findSortButton()) {
+      bindSortDropdown("found immediately");
       return;
     }
 
     console.log(`${LOG_PREFIX} Sort dropdown not found, watching for it...`);
-    watchForSortDropdown();
-  }
-
-  // Re-inject if React re-renders the <select> and removes our option
-  let selectObserver: MutationObserver | null = null;
-
-  function observeSelectRerender(select: HTMLSelectElement): void {
-    if (selectObserver) {
-      selectObserver.disconnect();
-    }
-
-    let observedSelect = select;
-    let syncScheduled = false;
-
-    const syncSelectOption = (): void => {
-      const currentSelect = findSortDropdown();
-      if (!currentSelect) {
-        return;
-      }
-
-      if (currentSelect !== observedSelect) {
-        observedSelect = currentSelect;
-        console.log(`${LOG_PREFIX} Sort dropdown replaced, re-binding`);
-      }
-
-      if (!currentSelect.querySelector(`option[value="${VALUE_OPTION_ID}"]`)) {
-        console.log(`${LOG_PREFIX} Value option removed by re-render, re-injecting`);
-        injectValueOption(currentSelect, { autoActivate: valueSortActive });
-      }
-
-      if (valueSortActive && currentSelect.value !== VALUE_OPTION_ID) {
-        console.log(`${LOG_PREFIX} Value option deselected by re-render, re-selecting`);
-        currentSelect.value = VALUE_OPTION_ID;
-        updateDropdownLabel(currentSelect, VALUE_OPTION_TEXT);
-        sortByUnitPrice();
-        observeProductList();
-      }
-    };
-
-    selectObserver = new MutationObserver(() => {
-      if (syncScheduled) {
-        return;
-      }
-      syncScheduled = true;
-      queueMicrotask(() => {
-        syncScheduled = false;
-        syncSelectOption();
-      });
-    });
-
-    // Body-level observer is required: React may replace any ancestor of the select.
-    // Value property changes (not attributes) can only be caught indirectly.
-    // The syncScheduled flag batches callbacks to at most once per microtask.
-    selectObserver.observe(document.body, { childList: true, subtree: true });
-  }
-
-  // Re-apply visible label text after React re-renders the dropdown span
-  let labelObserver: MutationObserver | null = null;
-
-  function observeLabelRerender(): void {
-    if (labelObserver) {
-      labelObserver.disconnect();
-      labelObserver = null;
-    }
-
-    let syncScheduled = false;
-
-    labelObserver = new MutationObserver(() => {
-      if (!valueSortActive || syncScheduled) {
-        return;
-      }
-      syncScheduled = true;
-      queueMicrotask(() => {
-        syncScheduled = false;
-        if (!valueSortActive) {
-          return;
+    stopSortWatchers = waitForElement(
+      SORT_BUTTON_SELECTOR,
+      () => {
+        if (!findSortButton()) {
+          return false;
         }
-
-        const currentSelect = findSortDropdown();
-        if (!currentSelect) {
-          return;
+        if (stopSortWatchers) {
+          stopSortWatchers();
+          stopSortWatchers = null;
         }
-
-        const label = currentSelect.parentElement?.querySelector(DROPDOWN_LABEL_SELECTOR);
-        if (label && !label.textContent?.includes(VALUE_OPTION_TEXT)) {
-          label.textContent = VALUE_OPTION_TEXT;
-        }
-      });
-    });
-
-    // Body-level observer: same rationale as observeSelectRerender above.
-    labelObserver.observe(document.body, { childList: true, subtree: true });
+        bindSortDropdown("found via sort button selector");
+        return true;
+      },
+      10_000,
+      { logPrefix: LOG_PREFIX },
+    );
   }
 
   // --- Init ---
 
   function isGroceriesPage(): boolean {
-    return document.location.pathname.startsWith("/groceries");
+    const { pathname } = document.location;
+    // Live PLP URLs are /shop/en-GB/... (search, browse, category);
+    // /groceries/... is the legacy prefix that now resolves there.
+    return (
+      pathname.startsWith("/groceries") || pathname.startsWith("/shop/") || pathname === "/shop"
+    );
   }
 
   function resetState(): void {
     deactivateValueSort();
-    if (selectObserver) {
-      selectObserver.disconnect();
-      selectObserver = null;
+    if (menuObserver) {
+      menuObserver.disconnect();
+      menuObserver = null;
     }
-    if (labelObserver) {
-      labelObserver.disconnect();
-      labelObserver = null;
+    if (menuClickBound) {
+      document.removeEventListener("click", onSortMenuClick, true);
+      menuClickBound = false;
     }
     if (stopSortWatchers) {
       stopSortWatchers();
@@ -464,8 +462,8 @@ import type { SortableProduct } from "./types";
 
     const productListSelector = PRODUCT_LIST_SELECTORS.join(", ");
 
-    // Skip product-list watching on non-groceries pages; the SPA observer
-    // Still starts below and will begin watching when the user navigates in.
+    // Skip product-list watching on non-groceries pages.
+    // The SPA observer still starts below and arms on navigation in.
     if (isGroceriesPage()) {
       startProductListWatch(productListSelector);
     }
@@ -488,15 +486,14 @@ import type { SortableProduct } from "./types";
     globalThis.__TESCO_VALUE_SORT_TEST_HOOKS__ = {
       VALUE_OPTION_ID,
       attemptInjection,
-      findSortDropdown,
+      findSortButton,
+      getSortMenu,
       getProductList,
       init,
       injectValueOption,
       observeProductList,
-      observeLabelRerender,
-      observeSelectRerender,
-      updateDropdownLabel,
       resetObservers: resetState,
+      updateSortButtonLabel,
       extractUnitPrice,
       sortByUnitPrice,
       get valueSortActive() {

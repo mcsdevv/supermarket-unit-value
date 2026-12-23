@@ -7,6 +7,11 @@ const { JSDOM } = require("jsdom");
 const SCRIPT_PATH = path.join(__dirname, "..", "dist", "tesco-content.js");
 const SCRIPT_SOURCE = fs.readFileSync(SCRIPT_PATH, "utf8");
 
+// Live URL shape (December 2026): Tesco PLPs are /shop/en-GB/... —
+// /groceries/... URLs resolve to the /shop/... document.
+const SHOP_SEARCH_URL = "https://www.tesco.com/shop/en-GB/search?query=milk";
+const HOMEPAGE_URL = "https://www.tesco.com/";
+
 function delay(window, ms) {
   return new Promise((resolve) => window.setTimeout(resolve, ms));
 }
@@ -25,18 +30,19 @@ function setAutoSortSetting(window, enabled) {
   };
 }
 
-function setupDom(bodyHtml = "") {
+function setupDom(bodyHtml = "", url = SHOP_SEARCH_URL) {
   const dom = new JSDOM(`<!doctype html><html><body>${bodyHtml}</body></html>`, {
     pretendToBeVisual: true,
     runScripts: "outside-only",
-    url: "https://www.tesco.com/groceries/en-GB/shop",
+    url,
   });
 
   const { window } = dom;
   const warnings = [];
+  const logs = [];
 
   window.console.warn = (...args) => warnings.push(args.join(" "));
-  window.console.log = () => {};
+  window.console.log = (...args) => logs.push(args.join(" "));
   window.console.error = () => {};
 
   window.__TESCO_VALUE_SORT_TEST_MODE__ = true;
@@ -45,8 +51,123 @@ function setupDom(bodyHtml = "") {
   const hooks = window.__TESCO_VALUE_SORT_TEST_HOOKS__;
   assert.ok(hooks, "test hooks not initialized");
 
-  return { document: window.document, dom, hooks, warnings, window };
+  return { document: window.document, dom, hooks, logs, warnings, window };
 }
+
+// --- Live Tesco sort markup (button + listbox) ---
+// Closed state copied from the saved live page
+// (.context/tmp/tesco-html/search-milk-fragments.txt). The open-menu HTML was
+// Not saved during the investigation; the menu below is modelled on its
+// Description: <div id="sort-dropdown-menu" role="listbox"> containing
+// Button[role="option"] children with ids
+// Sort-dropdown-menu-option-{relevance,price-ascending,price-descending}.
+
+function sortButtonHtml() {
+  return (
+    '<div id="sort-wrap">' +
+    '<button type="button" id="sort-dropdown" data-testid="sort-dropdown" aria-haspopup="listbox" aria-expanded="false" aria-label="Sort products: Relevance">' +
+    '<span class="ddsweb-button__inner-container">Sort</span>' +
+    "</button>" +
+    "</div>"
+  );
+}
+
+const NATIVE_SORT_OPTIONS = [
+  { id: "relevance", label: "Relevance" },
+  { id: "price-ascending", label: "Price (Low to High)" },
+  { id: "price-descending", label: "Price (High to Low)" },
+];
+
+function sortMenuHtml(selectedId = "relevance") {
+  const options = NATIVE_SORT_OPTIONS.map(
+    (option) =>
+      `<button type="button" role="option" id="sort-dropdown-menu-option-${option.id}" aria-selected="${
+        option.id === selectedId ? "true" : "false"
+      }"><span class="J8_jBG_checkIcon${
+        option.id === selectedId ? " J8_jBG_visible" : ""
+      }"></span><span class="option-label">${option.label}</span></button>`,
+  ).join("");
+  return (
+    '<div id="sort-dropdown-menu" role="listbox" aria-labelledby="sort-dropdown-menu-label">' +
+    '<div id="sort-dropdown-menu-label">Sort by</div>' +
+    options +
+    "</div>"
+  );
+}
+
+// Simulates Tesco's React side: the button toggles the menu, and choosing a
+// Native option updates the button aria-label and closes the menu.
+function installFakeReact(env) {
+  const { document } = env;
+  const button = document.querySelector("#sort-dropdown");
+  button.addEventListener("click", () => {
+    if (document.querySelector("#sort-dropdown-menu")) {
+      closeMenu(env);
+    } else {
+      openMenu(env);
+    }
+  });
+}
+
+function openMenu(env, selectedId = "relevance") {
+  const { document } = env;
+  closeMenu(env);
+  const wrap = document.querySelector("#sort-wrap");
+  const template = document.createElement("template");
+  template.innerHTML = sortMenuHtml(selectedId);
+  const menu = template.content.firstElementChild;
+  menu.addEventListener("click", (event) => {
+    const optionButton = event.target.closest?.('[role="option"]');
+    if (!optionButton || optionButton.id.endsWith("-value-sort")) {
+      return;
+    }
+    const label = optionButton.querySelector(".option-label")?.textContent;
+    document.querySelector("#sort-dropdown").setAttribute("aria-label", `Sort products: ${label}`);
+    closeMenu(env);
+  });
+  wrap.append(menu);
+  const button = document.querySelector("#sort-dropdown");
+  button.setAttribute("aria-expanded", "true");
+  button.setAttribute("aria-controls", "sort-dropdown-menu");
+  return menu;
+}
+
+function closeMenu(env) {
+  const { document } = env;
+  document.querySelector("#sort-dropdown-menu")?.remove();
+  const button = document.querySelector("#sort-dropdown");
+  button?.setAttribute("aria-expanded", "false");
+  button?.removeAttribute("aria-controls");
+}
+
+// --- Live Tesco product list markup ---
+
+function cardHtml({ id, name, unitPrice, clubcardUnitPrice }) {
+  const clubcard = clubcardUnitPrice
+    ? `<p class="ddsweb-text ddsweb-value-bar__content-subtext obT2Na_subText">(${clubcardUnitPrice})</p>`
+    : "";
+  return (
+    `<li data-testid="${id}">` +
+    `<h2><a class="online-components-product-tile-product-link__link" href="https://www.tesco.com/shop/en-GB/products/${id}">${name}</a></h2>` +
+    clubcard +
+    `<p class="ddsweb-text online-components-product-tile-unit-price__subtext W5RlFW_unitPriceText">${unitPrice}</p>` +
+    "</li>"
+  );
+}
+
+function productListHtml(cards) {
+  return `<ul id="list-content" data-testid="dynamic-grid">${cards.map(cardHtml).join("")}</ul>`;
+}
+
+function sortedTestIds(env) {
+  return [...env.document.querySelectorAll("#list-content > li")].map((li) => li.dataset.testid);
+}
+
+function valueOption(env) {
+  return env.document.querySelector("#sort-dropdown-menu-option-value-sort");
+}
+
+// --- waitForElement (shared utility) ---
 
 test("waitForElement clears timeout after a successful match", async (t) => {
   const env = setupDom();
@@ -57,7 +178,7 @@ test("waitForElement clears timeout after a successful match", async (t) => {
 
   let called = 0;
   env.hooks.waitForElement(
-    "select",
+    'div[data-role="target"]',
     () => {
       called += 1;
       return true;
@@ -66,8 +187,9 @@ test("waitForElement clears timeout after a successful match", async (t) => {
   );
 
   await delay(env.window, 5);
-  const select = env.document.createElement("select");
-  env.document.body.append(select);
+  const target = env.document.createElement("div");
+  target.dataset.role = "target";
+  env.document.body.append(target);
 
   await delay(env.window, 60);
 
@@ -85,12 +207,13 @@ test("waitForElement keeps observing when callback returns false", async (t) => 
   let callbackCalls = 0;
   let completeCalls = 0;
 
+  // The selector matches immediately (any div); the callback returning
+  // False is what keeps the watcher observing until the target appears.
   env.hooks.waitForElement(
-    "select",
+    "div",
     () => {
       callbackCalls += 1;
-      const sortSelect = env.document.querySelector('select[data-role="sort"]');
-      if (!sortSelect) {
+      if (!env.document.querySelector('div[data-role="target"]')) {
         return false;
       }
       completeCalls += 1;
@@ -100,16 +223,13 @@ test("waitForElement keeps observing when callback returns false", async (t) => 
     { warnOnTimeout: false },
   );
 
-  const unrelated = env.document.createElement("select");
-  unrelated.innerHTML = '<option value="size">Size</option>';
-  env.document.body.append(unrelated);
+  env.document.body.append(env.document.createElement("div"));
 
   await delay(env.window, 10);
 
-  const sort = env.document.createElement("select");
-  sort.dataset.role = "sort";
-  sort.innerHTML = '<option value="relevance">Relevance</option>';
-  env.document.body.append(sort);
+  const target = env.document.createElement("div");
+  target.dataset.role = "target";
+  env.document.body.append(target);
 
   await delay(env.window, 40);
 
@@ -117,399 +237,316 @@ test("waitForElement keeps observing when callback returns false", async (t) => 
   assert.equal(completeCalls, 1);
 });
 
-test("attemptInjection falls back when sort select has no sort attributes", async (t) => {
-  const env = setupDom();
+// --- The /shop/... gate and the listbox sort ---
+
+test("init on a /shop/ URL injects Value into the open menu and sorts by real unit price", async (t) => {
+  const env = setupDom(
+    sortButtonHtml() +
+      productListHtml([
+        {
+          id: "grahams",
+          name: "Graham's Gold Jersey Milk 1 Litre",
+          unitPrice: "£1.95/litre",
+          clubcardUnitPrice: "£1.65/litre",
+        },
+        {
+          id: "semi",
+          name: "Tesco British Semi Skimmed Milk 2.272L, 4 Pints",
+          unitPrice: "£0.77/litre",
+        },
+        {
+          id: "creamfields",
+          name: "Creamfields Semi Skimmed UHT Milk 1L",
+          unitPrice: "£0.65/litre",
+        },
+      ]),
+  );
+  t.after(() => {
+    env.hooks.resetObservers();
+    env.dom.window.close();
+  });
+  installFakeReact(env);
+  setAutoSortSetting(env.window, false);
+
+  env.hooks.init();
+  await delay(env.window, 30);
+
+  // Auto-sort off: nothing has been sorted yet on the /shop/... page.
+  assert.deepEqual(sortedTestIds(env), ["grahams", "semi", "creamfields"]);
+  assert.equal(
+    env.document.querySelector("#sort-dropdown").getAttribute("aria-label"),
+    "Sort products: Relevance",
+  );
+
+  const hrefBefore = env.window.location.href;
+  openMenu(env);
+  await delay(env.window, 30);
+
+  const option = valueOption(env);
+  assert.ok(option, "Value option should be injected into the open listbox menu");
+  assert.match(option.textContent, /Value \(Unit Price\)/);
+  assert.equal(option.getAttribute("role"), "option");
+
+  option.click();
+  await delay(env.window, 30);
+
+  assert.equal(env.hooks.valueSortActive, true);
+  // Real unit-price order, with the Clubcard price (£1.65/litre) ranked for
+  // The Graham's card instead of its £1.95/litre regular price.
+  assert.deepEqual(sortedTestIds(env), ["creamfields", "semi", "grahams"]);
+  assert.equal(
+    env.document.querySelector("#sort-dropdown").getAttribute("aria-label"),
+    "Sort products: Value (Unit Price)",
+  );
+  // Value mode is client-side only: Tesco's URL must be untouched.
+  assert.equal(env.window.location.href, hrefBefore);
+  assert.ok(!env.window.location.href.includes("value-sort"));
+  // Menu closed after choosing.
+  assert.equal(env.document.querySelector("#sort-dropdown-menu"), null);
+});
+
+test("Value option survives menu close and reopen as a single option", async (t) => {
+  const env = setupDom(
+    sortButtonHtml() + productListHtml([{ id: "a", name: "A", unitPrice: "£2.00/litre" }]),
+  );
+  t.after(() => {
+    env.hooks.resetObservers();
+    env.dom.window.close();
+  });
+  setAutoSortSetting(env.window, false);
+
+  env.hooks.attemptInjection();
+  await delay(env.window, 10);
+
+  openMenu(env);
+  await delay(env.window, 30);
+  assert.equal(env.document.querySelectorAll("#sort-dropdown-menu-option-value-sort").length, 1);
+
+  closeMenu(env);
+  await delay(env.window, 10);
+  openMenu(env);
+  await delay(env.window, 30);
+
+  assert.equal(
+    env.document.querySelectorAll("#sort-dropdown-menu-option-value-sort").length,
+    1,
+    "reopening must not duplicate the Value option",
+  );
+});
+
+test("auto-sort sorts on load without opening the menu, and marks Value selected on open", async (t) => {
+  const env = setupDom(
+    sortButtonHtml() +
+      productListHtml([
+        { id: "expensive", name: "Expensive", unitPrice: "£5.00/litre" },
+        { id: "cheap", name: "Cheap", unitPrice: "£0.65/litre" },
+        { id: "mid", name: "Mid", unitPrice: "£1.95/litre", clubcardUnitPrice: "£1.65/litre" },
+      ]),
+  );
+  t.after(() => {
+    env.hooks.resetObservers();
+    env.dom.window.close();
+  });
+
+  // Default storage behaviour (no stub) is auto-sort on.
+  env.hooks.attemptInjection();
+  await tick();
+  await delay(env.window, 20);
+
+  assert.equal(env.hooks.valueSortActive, true);
+  assert.deepEqual(sortedTestIds(env), ["cheap", "mid", "expensive"]);
+  assert.equal(
+    env.document.querySelector("#sort-dropdown").getAttribute("aria-label"),
+    "Sort products: Value (Unit Price)",
+  );
+  assert.equal(env.window.location.href, SHOP_SEARCH_URL);
+
+  openMenu(env);
+  await delay(env.window, 30);
+
+  const option = valueOption(env);
+  assert.ok(option, "Value option should appear when the menu opens");
+  assert.equal(option.getAttribute("aria-selected"), "true");
+  assert.equal(
+    env.document
+      .querySelector("#sort-dropdown-menu-option-relevance")
+      .getAttribute("aria-selected"),
+    "false",
+    "Relevance must be deselected while Value mode is active",
+  );
+  // The visible check icon must move with the selection.
+  assert.ok(
+    option.querySelector('[class*="checkIcon"]').classList.contains("J8_jBG_visible"),
+    "Value option should show the check icon while active",
+  );
+  assert.ok(
+    !env.document
+      .querySelector("#sort-dropdown-menu-option-relevance [class*='checkIcon']")
+      .classList.contains("J8_jBG_visible"),
+    "Relevance should lose the check icon while Value mode is active",
+  );
+});
+
+test("choosing a native option turns Value mode off", async (t) => {
+  const env = setupDom(
+    sortButtonHtml() +
+      productListHtml([
+        { id: "expensive", name: "Expensive", unitPrice: "£5.00/litre" },
+        { id: "cheap", name: "Cheap", unitPrice: "£2.00/litre" },
+      ]),
+  );
+  t.after(() => {
+    env.hooks.resetObservers();
+    env.dom.window.close();
+  });
+  installFakeReact(env);
+
+  env.hooks.attemptInjection();
+  await tick();
+  assert.equal(env.hooks.valueSortActive, true);
+  assert.deepEqual(sortedTestIds(env), ["cheap", "expensive"]);
+
+  openMenu(env);
+  await delay(env.window, 30);
+  env.document.querySelector("#sort-dropdown-menu-option-price-ascending").click();
+  await delay(env.window, 30);
+
+  assert.equal(env.hooks.valueSortActive, false, "native choice must turn Value mode off");
+  assert.equal(
+    env.document.querySelector("#sort-dropdown").getAttribute("aria-label"),
+    "Sort products: Price (Low to High)",
+  );
+
+  // New products arriving afterwards must not be re-sorted into Value order.
+  const list = env.document.querySelector("#list-content");
+  const template = env.document.createElement("template");
+  template.innerHTML = cardHtml({ id: "newest", name: "Newest", unitPrice: "£1.00/litre" });
+  list.append(template.content.firstElementChild);
+  await delay(env.window, 500);
+
+  assert.deepEqual(sortedTestIds(env), ["cheap", "expensive", "newest"]);
+});
+
+test("Value mode survives a React re-render of the menu, button label and products", async (t) => {
+  const env = setupDom(
+    sortButtonHtml() +
+      productListHtml([
+        { id: "expensive", name: "Expensive", unitPrice: "£5.00/kg" },
+        { id: "cheap", name: "Cheap", unitPrice: "£2.00/kg" },
+      ]),
+  );
+  t.after(() => {
+    env.hooks.resetObservers();
+    env.dom.window.close();
+  });
+  setAutoSortSetting(env.window, false);
+
+  env.hooks.attemptInjection();
+  await delay(env.window, 10);
+  openMenu(env);
+  await delay(env.window, 30);
+  valueOption(env).click();
+  await delay(env.window, 30);
+  assert.equal(env.hooks.valueSortActive, true);
+  assert.deepEqual(sortedTestIds(env), ["cheap", "expensive"]);
+
+  // React re-renders: fresh menu (Relevance selected, no Value option),
+  // Button label reset, products back in relevance order.
+  const list = env.document.querySelector("#list-content");
+  const expensive = list.querySelector('[data-testid="expensive"]');
+  const cheap = list.querySelector('[data-testid="cheap"]');
+  list.append(expensive, cheap);
+  env.document
+    .querySelector("#sort-dropdown")
+    .setAttribute("aria-label", "Sort products: Relevance");
+  openMenu(env, "relevance");
+
+  await delay(env.window, 60);
+
+  const option = valueOption(env);
+  assert.ok(option, "Value option should be re-injected after the re-render");
+  assert.equal(option.getAttribute("aria-selected"), "true");
+  assert.equal(
+    env.document.querySelector("#sort-dropdown").getAttribute("aria-label"),
+    "Sort products: Value (Unit Price)",
+    "button label should be restored after the re-render",
+  );
+  assert.deepEqual(sortedTestIds(env), ["cheap", "expensive"]);
+});
+
+test("observeProductList re-sorts appended products once without a self-trigger loop", async (t) => {
+  const env = setupDom(
+    sortButtonHtml() +
+      productListHtml([
+        { id: "expensive", name: "Expensive", unitPrice: "£5.00/kg" },
+        { id: "mid", name: "Mid", unitPrice: "£2.00/kg" },
+      ]),
+  );
   t.after(() => {
     env.hooks.resetObservers();
     env.dom.window.close();
   });
 
   env.hooks.attemptInjection();
-
-  const unrelated = env.document.createElement("select");
-  unrelated.innerHTML = '<option value="size">Size</option>';
-  env.document.body.append(unrelated);
-
-  await delay(env.window, 10);
-
-  const container = env.document.createElement("div");
-  container.innerHTML =
-    "<label>Sort by</label>" +
-    '<select><option value="relevance">Relevance</option><option value="price-asc">Price: Low to High</option></select>';
-  env.document.body.append(container);
-
-  await delay(env.window, 30);
-
-  const sortSelect = container.querySelector("select");
-  assert.ok(
-    sortSelect.querySelector(`option[value="${env.hooks.VALUE_OPTION_ID}"]`),
-    "expected Value option to be injected into fallback sort select",
-  );
-});
-
-test("observeSelectRerender re-injects when the sort select node is replaced", async (t) => {
-  const env = setupDom(
-    '<div id="sort-wrap"><label>Sort by</label><select><option value="relevance">Relevance</option></select></div>',
-  );
-  t.after(() => {
-    env.hooks.resetObservers();
-    env.dom.window.close();
-  });
-
-  const wrapper = env.document.querySelector("#sort-wrap");
-  const initialSelect = wrapper.querySelector("select");
-
-  env.hooks.injectValueOption(initialSelect);
-  env.hooks.observeSelectRerender(initialSelect);
-
-  const replacement = env.document.createElement("select");
-  replacement.innerHTML = '<option value="relevance">Relevance</option>';
-  initialSelect.replaceWith(replacement);
-
-  await delay(env.window, 30);
-
-  assert.ok(
-    replacement.querySelector(`option[value="${env.hooks.VALUE_OPTION_ID}"]`),
-    "expected Value option to be re-injected into replacement select",
-  );
-});
-
-test("selecting Value (Unit Price) persists selection after React re-render", async (t) => {
-  const env = setupDom(
-    '<div id="sort-wrap"><label>Sort by</label>' +
-      '<select><option value="relevance">Relevance</option></select></div>' +
-      '<ul data-auto="product-list">' +
-      '<li><span class="price__subtext">\u00A31.00/kg</span></li>' +
-      "</ul>",
-  );
-  t.after(() => {
-    env.hooks.resetObservers();
-    env.dom.window.close();
-  });
-
-  const wrapper = env.document.querySelector("#sort-wrap");
-  const select = wrapper.querySelector("select");
-
-  env.hooks.injectValueOption(select);
-  env.hooks.observeSelectRerender(select);
-
-  // Simulate selecting "Value (Unit Price)"
-  select.value = env.hooks.VALUE_OPTION_ID;
-  select.dispatchEvent(new env.window.Event("change", { bubbles: true }));
-
-  assert.equal(select.value, env.hooks.VALUE_OPTION_ID, "select should show value-sort");
-  assert.equal(env.hooks.valueSortActive, true, "valueSortActive flag should be set");
-
-  // Simulate React re-render: remove our option, reset value
-  const opt = select.querySelector(`option[value="${env.hooks.VALUE_OPTION_ID}"]`);
-  if (opt) {
-    opt.remove();
-  }
-  select.value = "relevance";
-
-  await delay(env.window, 30);
-
-  // Observer should have re-injected the option AND restored the selection
-  assert.ok(
-    select.querySelector(`option[value="${env.hooks.VALUE_OPTION_ID}"]`),
-    "Value option should be re-injected after re-render",
-  );
-  assert.equal(
-    select.value,
-    env.hooks.VALUE_OPTION_ID,
-    "select value should be restored to value-sort after re-render",
-  );
-});
-
-test("selecting a different sort option clears valueSortActive", async (t) => {
-  const env = setupDom(
-    '<div id="sort-wrap"><label>Sort by</label>' +
-      '<select><option value="relevance">Relevance</option></select></div>' +
-      '<ul data-auto="product-list">' +
-      '<li><span class="price__subtext">\u00A31.00/kg</span></li>' +
-      "</ul>",
-  );
-  t.after(() => {
-    env.hooks.resetObservers();
-    env.dom.window.close();
-  });
-
-  const select = env.document.querySelector("select");
-  env.hooks.injectValueOption(select);
-
-  // Select value-sort first
-  select.value = env.hooks.VALUE_OPTION_ID;
-  select.dispatchEvent(new env.window.Event("change", { bubbles: true }));
-  assert.equal(env.hooks.valueSortActive, true);
-
-  // Switch to a different sort
-  select.value = "relevance";
-  select.dispatchEvent(new env.window.Event("change", { bubbles: true }));
-  assert.equal(env.hooks.valueSortActive, false, "valueSortActive should be cleared");
-});
-
-test("injectValueOption auto-selects Value sort and sorts products", async (t) => {
-  const env = setupDom(
-    '<select id="sort"><option value="relevance">Relevance</option></select>' +
-      '<ul data-auto="product-list">' +
-      '<li><span class="price__subtext">£5.00/kg</span></li>' +
-      '<li><span class="price__subtext">£2.00/kg</span></li>' +
-      '<li><span class="price__subtext">£3.00/kg</span></li>' +
-      "</ul>",
-  );
-  t.after(() => {
-    env.hooks.resetObservers();
-    env.dom.window.close();
-  });
-
-  const select = env.document.querySelector("#sort");
-  env.hooks.injectValueOption(select);
   await tick();
+  assert.deepEqual(sortedTestIds(env), ["mid", "expensive"]);
 
-  assert.equal(select.value, "value-sort");
+  const sortedLogs = () => env.logs.filter((line) => line.includes("Sorted")).length;
+  const logsBefore = sortedLogs();
 
-  const items = env.document.querySelectorAll('[data-auto="product-list"] > li');
-  const prices = [...items].map((li) => li.textContent);
-  assert.equal(prices[0], "£2.00/kg");
-  assert.equal(prices[1], "£3.00/kg");
-  assert.equal(prices[2], "£5.00/kg");
-});
-
-test("injectValueOption does not auto-select Value sort when auto-sort setting is off", async (t) => {
-  const env = setupDom(
-    '<select id="sort"><option value="relevance">Relevance</option></select>' +
-      '<ul data-auto="product-list">' +
-      '<li><span class="price__subtext">£5.00/kg</span></li>' +
-      '<li><span class="price__subtext">£2.00/kg</span></li>' +
-      "</ul>",
-  );
-  t.after(() => {
-    env.hooks.resetObservers();
-    env.dom.window.close();
-  });
-
-  setAutoSortSetting(env.window, false);
-
-  const select = env.document.querySelector("#sort");
-  env.hooks.injectValueOption(select);
-  await tick();
-
-  assert.equal(select.value, "relevance");
-  assert.ok(select.querySelector('option[value="value-sort"]'));
-});
-
-test("injectValueOption skips when option already exists", async (t) => {
-  const env = setupDom(
-    '<select id="sort"><option value="relevance">Relevance</option></select>' +
-      '<ul data-auto="product-list">' +
-      '<li><span class="price__subtext">£5.00/kg</span></li>' +
-      '<li><span class="price__subtext">£2.00/kg</span></li>' +
-      "</ul>",
-  );
-  t.after(() => {
-    env.hooks.resetObservers();
-    env.dom.window.close();
-  });
-
-  const select = env.document.querySelector("#sort");
-  env.hooks.injectValueOption(select);
-  await tick();
-  assert.equal(select.value, "value-sort");
-
-  // Manually switch to another value
-  select.value = "relevance";
-
-  // Call again — should early-return, NOT re-select
-  env.hooks.injectValueOption(select);
-  await tick();
-  assert.equal(select.value, "relevance");
-});
-
-test("observeSelectRerender re-selects after React resets value", async (t) => {
-  const env = setupDom(
-    '<div id="sort-wrap"><label>Sort by</label>' +
-      '<select><option value="relevance">Relevance</option></select></div>' +
-      '<ul data-auto="product-list">' +
-      '<li><span class="price__subtext">£5.00/kg</span></li>' +
-      '<li><span class="price__subtext">£2.00/kg</span></li>' +
-      "</ul>",
-  );
-  t.after(() => {
-    env.hooks.resetObservers();
-    env.dom.window.close();
-  });
-
-  const select = env.document.querySelector("select");
-  env.hooks.injectValueOption(select);
-  await tick();
-  env.hooks.observeSelectRerender(select);
-
-  assert.equal(select.value, "value-sort");
-
-  // Simulate React resetting value without removing option
-  select.value = "relevance";
-  env.document.body.append(env.document.createElement("div"));
-
-  await delay(env.window, 30);
-
-  assert.equal(select.value, "value-sort");
-});
-
-test("observeSelectRerender re-sorts after option re-injection when auto-sort setting is off", async (t) => {
-  const env = setupDom(
-    '<div id="sort-wrap"><label>Sort by</label>' +
-      '<select><option value="relevance">Relevance</option></select></div>' +
-      '<ul data-auto="product-list">' +
-      '<li id="expensive"><span class="price__subtext">£5.00/kg</span></li>' +
-      '<li id="cheap"><span class="price__subtext">£2.00/kg</span></li>' +
-      "</ul>",
-  );
-  t.after(() => {
-    env.hooks.resetObservers();
-    env.dom.window.close();
-  });
-
-  setAutoSortSetting(env.window, false);
-
-  const select = env.document.querySelector("select");
-  env.hooks.injectValueOption(select);
-  await tick();
-  env.hooks.observeSelectRerender(select);
-
-  // Manually activate value sort while auto-sort default is disabled.
-  select.value = env.hooks.VALUE_OPTION_ID;
-  select.dispatchEvent(new env.window.Event("change", { bubbles: true }));
-
-  let items = env.document.querySelectorAll('[data-auto="product-list"] > li');
-  let prices = [...items].map((li) => li.textContent);
-  assert.equal(prices[0], "£2.00/kg");
-  assert.equal(prices[1], "£5.00/kg");
-
-  // Simulate React replacing sort option and products becoming unsorted.
-  const productList = env.document.querySelector('[data-auto="product-list"]');
-  const expensive = env.document.querySelector("#expensive");
-  const cheap = env.document.querySelector("#cheap");
-  productList.append(expensive, cheap);
-
-  const opt = select.querySelector(`option[value="${env.hooks.VALUE_OPTION_ID}"]`);
-  if (opt) {
-    opt.remove();
-  }
-  select.value = "relevance";
-
-  await delay(env.window, 30);
-
-  assert.equal(select.value, env.hooks.VALUE_OPTION_ID);
-  items = env.document.querySelectorAll('[data-auto="product-list"] > li');
-  prices = [...items].map((li) => li.textContent);
-  assert.equal(prices[0], "£2.00/kg");
-  assert.equal(prices[1], "£5.00/kg");
-});
-
-test("observeSelectRerender does not force value sort after user switches away", async (t) => {
-  const env = setupDom(
-    '<div id="sort-wrap"><label>Sort by</label>' +
-      '<select><option value="relevance">Relevance</option></select></div>' +
-      '<ul data-auto="product-list">' +
-      '<li><span class="price__subtext">£5.00/kg</span></li>' +
-      '<li><span class="price__subtext">£2.00/kg</span></li>' +
-      "</ul>",
-  );
-  t.after(() => {
-    env.hooks.resetObservers();
-    env.dom.window.close();
-  });
-
-  const select = env.document.querySelector("select");
-  env.hooks.injectValueOption(select);
-  await tick();
-  env.hooks.observeSelectRerender(select);
-
-  select.value = "relevance";
-  select.dispatchEvent(new env.window.Event("change", { bubbles: true }));
-  assert.equal(env.hooks.valueSortActive, false);
-
-  env.document.body.append(env.document.createElement("div"));
-  await delay(env.window, 30);
-
-  assert.equal(select.value, "relevance", "selection should remain on non-value option");
-});
-
-test("observeProductList sorts once per product load without self-trigger loop", async (t) => {
-  const env = setupDom(
-    '<select id="sort"><option value="relevance">Relevance</option></select>' +
-      '<ul data-auto="product-list">' +
-      '<li><span class="price__subtext">£5.00/kg</span></li>' +
-      '<li><span class="price__subtext">£2.00/kg</span></li>' +
-      "</ul>",
-  );
-  t.after(() => {
-    env.hooks.resetObservers();
-    env.dom.window.close();
-  });
-
-  let sortedLogs = 0;
-  env.window.console.log = (...args) => {
-    if (args.join(" ").includes("Sorted")) {
-      sortedLogs += 1;
-    }
-  };
-
-  const select = env.document.querySelector("#sort");
-  env.hooks.injectValueOption(select);
-  await tick();
-
-  const li = env.document.createElement("li");
-  li.innerHTML = '<span class="price__subtext">£1.00/kg</span>';
-  env.hooks.getProductList().append(li);
+  const list = env.document.querySelector("#list-content");
+  const template = env.document.createElement("template");
+  template.innerHTML = cardHtml({ id: "cheapest", name: "Cheapest", unitPrice: "£1.00/kg" });
+  list.append(template.content.firstElementChild);
 
   await delay(env.window, 1100);
 
-  assert.equal(sortedLogs, 2, "expected initial sort + one follow-up sort only");
+  assert.deepEqual(sortedTestIds(env), ["cheapest", "mid", "expensive"]);
+  assert.equal(sortedLogs(), logsBefore + 1, "expected exactly one follow-up sort");
 });
 
-test("switching away clears pending product sort timeout", async (t) => {
+test("choosing a native option clears a pending product sort", async (t) => {
   const env = setupDom(
-    '<select id="sort"><option value="relevance">Relevance</option></select>' +
-      '<ul data-auto="product-list">' +
-      '<li><span class="price__subtext">£5.00/kg</span></li>' +
-      '<li><span class="price__subtext">£2.00/kg</span></li>' +
-      "</ul>",
+    sortButtonHtml() +
+      productListHtml([
+        { id: "expensive", name: "Expensive", unitPrice: "£5.00/kg" },
+        { id: "mid", name: "Mid", unitPrice: "£2.00/kg" },
+      ]),
   );
   t.after(() => {
     env.hooks.resetObservers();
     env.dom.window.close();
   });
+  installFakeReact(env);
 
-  let sortedLogs = 0;
-  env.window.console.log = (...args) => {
-    if (args.join(" ").includes("Sorted")) {
-      sortedLogs += 1;
-    }
-  };
-
-  const select = env.document.querySelector("#sort");
-  env.hooks.injectValueOption(select);
+  env.hooks.attemptInjection();
   await tick();
+  const logsBefore = env.logs.filter((line) => line.includes("Sorted")).length;
 
-  const li = env.document.createElement("li");
-  li.innerHTML = '<span class="price__subtext">£1.00/kg</span>';
-  env.hooks.getProductList().append(li);
+  const list = env.document.querySelector("#list-content");
+  const template = env.document.createElement("template");
+  template.innerHTML = cardHtml({ id: "cheapest", name: "Cheapest", unitPrice: "£1.00/kg" });
+  list.append(template.content.firstElementChild);
 
   await delay(env.window, 100);
-  select.value = "relevance";
-  select.dispatchEvent(new env.window.Event("change", { bubbles: true }));
+  openMenu(env);
+  await delay(env.window, 30);
+  env.document.querySelector("#sort-dropdown-menu-option-relevance").click();
 
   await delay(env.window, 500);
-  assert.equal(sortedLogs, 1, "no extra sort should run after deactivation");
+  assert.equal(
+    env.logs.filter((line) => line.includes("Sorted")).length,
+    logsBefore,
+    "no extra sort should run after deactivation",
+  );
 });
 
-test("attemptInjection auto-selects after deferred dropdown discovery", async (t) => {
+test("attemptInjection auto-selects after deferred sort-button discovery", async (t) => {
   const env = setupDom(
-    '<ul data-auto="product-list">' +
-      '<li><span class="price__subtext">£4.00/kg</span></li>' +
-      '<li><span class="price__subtext">£1.00/kg</span></li>' +
-      "</ul>",
+    productListHtml([
+      { id: "expensive", name: "Expensive", unitPrice: "£4.00/kg" },
+      { id: "cheap", name: "Cheap", unitPrice: "£1.00/kg" },
+    ]),
   );
   t.after(() => {
     env.hooks.resetObservers();
@@ -519,161 +556,81 @@ test("attemptInjection auto-selects after deferred dropdown discovery", async (t
   env.hooks.attemptInjection();
 
   await delay(env.window, 10);
-  const container = env.document.createElement("div");
-  const label = env.document.createElement("label");
-  label.textContent = "Sort by";
-  container.append(label);
-  const sel = env.document.createElement("select");
-  sel.id = "sort";
-  const opt = env.document.createElement("option");
-  opt.value = "relevance";
-  opt.textContent = "Relevance";
-  sel.append(opt);
-  container.append(sel);
-  env.document.body.append(container);
+  const template = env.document.createElement("template");
+  template.innerHTML = sortButtonHtml();
+  env.document.body.prepend(template.content.firstElementChild);
 
-  await delay(env.window, 30);
+  await delay(env.window, 40);
 
-  const select = container.querySelector("select");
-  assert.equal(select.value, "value-sort");
-
-  const items = env.document.querySelectorAll('[data-auto="product-list"] > li');
-  const prices = [...items].map((li) => li.textContent);
-  assert.equal(prices[0], "£1.00/kg");
-  assert.equal(prices[1], "£4.00/kg");
+  assert.equal(env.hooks.valueSortActive, true);
+  assert.deepEqual(sortedTestIds(env), ["cheap", "expensive"]);
 });
 
-test("init gates injection on product list appearing", async (t) => {
-  const env = setupDom();
+test("init gates injection on the product list appearing", async (t) => {
+  const env = setupDom(sortButtonHtml());
   t.after(() => {
     env.hooks.resetObservers();
     env.dom.window.close();
   });
 
-  // Call init on an empty page — no product list, no sort dropdown
   env.hooks.init();
-
   await delay(env.window, 10);
 
-  // Sort dropdown added but no product list yet — should NOT inject
-  const sortWrap = env.document.createElement("div");
-  const label = env.document.createElement("label");
-  label.textContent = "Sort by";
-  const select = env.document.createElement("select");
-  const opt = env.document.createElement("option");
-  opt.value = "relevance";
-  opt.textContent = "Relevance";
-  select.append(opt);
-  sortWrap.append(label);
-  sortWrap.append(select);
-  env.document.body.append(sortWrap);
-
+  openMenu(env);
   await delay(env.window, 30);
+  assert.equal(valueOption(env), null, "should not inject before the product list appears");
 
-  assert.equal(
-    select.querySelector(`option[value="${env.hooks.VALUE_OPTION_ID}"]`),
-    null,
-    "should not inject before product list appears",
-  );
+  const template = env.document.createElement("template");
+  template.innerHTML = productListHtml([{ id: "a", name: "A", unitPrice: "£2.00/kg" }]);
+  env.document.body.append(template.content.firstElementChild);
+  await delay(env.window, 40);
 
-  // Now add the product list — injection should trigger
-  const productList = env.document.createElement("ul");
-  productList.dataset.auto = "product-list";
-  const li = env.document.createElement("li");
-  li.textContent = "Product 1";
-  productList.append(li);
-  env.document.body.append(productList);
-
-  await delay(env.window, 30);
-
-  assert.ok(
-    select.querySelector(`option[value="${env.hooks.VALUE_OPTION_ID}"]`),
-    "should inject after product list appears",
-  );
+  assert.ok(valueOption(env), "should inject into the open menu after the product list appears");
 });
 
-test("injectValueOption updates the visible dropdown label span", async (t) => {
-  const env = setupDom(
-    '<div class="ddsweb-dropdown__container">' +
-      '<select id="sortBy"><option value="relevance">Relevance</option></select>' +
-      '<span class="ddsweb-dropdown__select-span">Relevance</span>' +
-      "</div>" +
-      '<ul data-auto="product-list">' +
-      '<li><span class="price__subtext">\u00A32.00/kg</span></li>' +
-      "</ul>",
-  );
+test("init stays idle on the homepage and arms after SPA navigation to /shop/", async (t) => {
+  const env = setupDom("", HOMEPAGE_URL);
   t.after(() => {
     env.hooks.resetObservers();
     env.dom.window.close();
   });
 
-  const select = env.document.querySelector("#sortBy");
-  env.hooks.injectValueOption(select);
-  await tick();
+  env.hooks.init();
+  await delay(env.window, 10);
 
-  const label = env.document.querySelector(".ddsweb-dropdown__select-span");
-  assert.equal(label.textContent, "Value (Unit Price)");
-});
+  const template = env.document.createElement("template");
+  template.innerHTML =
+    sortButtonHtml() + productListHtml([{ id: "a", name: "A", unitPrice: "£3.00/kg" }]);
+  env.document.body.append(template.content);
+  await delay(env.window, 30);
 
-test("label observer restores span text after React re-render", async (t) => {
-  const env = setupDom(
-    '<div class="ddsweb-dropdown__container">' +
-      '<select id="sortBy"><option value="relevance">Relevance</option></select>' +
-      '<span class="ddsweb-dropdown__select-span">Relevance</span>' +
-      "</div>" +
-      '<ul data-auto="product-list">' +
-      '<li><span class="price__subtext">\u00A32.00/kg</span></li>' +
-      "</ul>",
-  );
-  t.after(() => {
-    env.hooks.resetObservers();
-    env.dom.window.close();
-  });
+  assert.equal(env.hooks.valueSortActive, false, "must not arm on the homepage");
 
-  const select = env.document.querySelector("#sortBy");
-  env.hooks.injectValueOption(select);
-  env.hooks.observeSelectRerender(select);
-  env.hooks.observeLabelRerender();
-
-  // Activate value sort
-  select.value = env.hooks.VALUE_OPTION_ID;
-  select.dispatchEvent(new env.window.Event("change", { bubbles: true }));
-
-  const label = env.document.querySelector(".ddsweb-dropdown__select-span");
-  assert.equal(label.textContent, "Value (Unit Price)");
-
-  // Simulate React re-rendering the label back to "Relevance"
-  label.textContent = "Relevance";
+  env.window.history.pushState({}, "", "/shop/en-GB/search?query=milk");
   env.document.body.append(env.document.createElement("div"));
+  await delay(env.window, 40);
 
+  openMenu(env);
   await delay(env.window, 30);
 
-  assert.equal(
-    label.textContent,
-    "Value (Unit Price)",
-    "label text should be restored after React re-render",
-  );
+  assert.ok(valueOption(env), "Value option should be available after navigating to /shop/");
+  assert.equal(env.hooks.valueSortActive, true, "auto-sort (default on) should engage");
 });
 
-// --- Clubcard Price tests ---
+// --- Clubcard extraction (live class names) ---
 
 test("extractUnitPrice uses Clubcard unit price when lower than regular", async (t) => {
   const env = setupDom(
-    '<ul data-auto="product-list">' +
-      "<li>" +
-      '<div class="promotionsWithClubcardPriceContainer">' +
-      '<p class="ddsweb-value-bar__content-subtext">(£6.00/kg)</p>' +
-      "</div>" +
-      '<span class="ddsweb-price__subtext">£7.00/kg</span>' +
-      "</li>" +
-      "</ul>",
+    productListHtml([
+      { id: "grahams", name: "Graham's", unitPrice: "£7.00/kg", clubcardUnitPrice: "£6.00/kg" },
+    ]),
   );
   t.after(() => {
     env.hooks.resetObservers();
     env.dom.window.close();
   });
 
-  const card = env.document.querySelector('[data-auto="product-list"] > li');
+  const card = env.document.querySelector("#list-content > li");
   const result = env.hooks.extractUnitPrice(card);
 
   assert.ok(result, "should return a price");
@@ -682,19 +639,13 @@ test("extractUnitPrice uses Clubcard unit price when lower than regular", async 
 });
 
 test("extractUnitPrice uses regular price when no Clubcard present", async (t) => {
-  const env = setupDom(
-    '<ul data-auto="product-list">' +
-      "<li>" +
-      '<span class="ddsweb-price__subtext">£3.50/kg</span>' +
-      "</li>" +
-      "</ul>",
-  );
+  const env = setupDom(productListHtml([{ id: "a", name: "A", unitPrice: "£3.50/kg" }]));
   t.after(() => {
     env.hooks.resetObservers();
     env.dom.window.close();
   });
 
-  const card = env.document.querySelector('[data-auto="product-list"] > li');
+  const card = env.document.querySelector("#list-content > li");
   const result = env.hooks.extractUnitPrice(card);
 
   assert.ok(result, "should return a price");
@@ -704,21 +655,17 @@ test("extractUnitPrice uses regular price when no Clubcard present", async (t) =
 
 test("extractUnitPrice falls back to regular when Clubcard text is unparseable", async (t) => {
   const env = setupDom(
-    '<ul data-auto="product-list">' +
-      "<li>" +
-      '<div class="promotionsWithClubcardPriceContainer">' +
+    '<ul id="list-content"><li>' +
       '<p class="ddsweb-value-bar__content-subtext">(save 20%)</p>' +
-      "</div>" +
-      '<span class="ddsweb-price__subtext">£5.00/kg</span>' +
-      "</li>" +
-      "</ul>",
+      '<p class="online-components-product-tile-unit-price__subtext">£5.00/kg</p>' +
+      "</li></ul>",
   );
   t.after(() => {
     env.hooks.resetObservers();
     env.dom.window.close();
   });
 
-  const card = env.document.querySelector('[data-auto="product-list"] > li');
+  const card = env.document.querySelector("#list-content > li");
   const result = env.hooks.extractUnitPrice(card);
 
   assert.ok(result, "should return regular price as fallback");
@@ -728,36 +675,51 @@ test("extractUnitPrice falls back to regular when Clubcard text is unparseable",
 
 test("sortByUnitPrice ranks Clubcard-discounted items by their lower unit price", async (t) => {
   const env = setupDom(
-    '<select id="sort"><option value="relevance">Relevance</option></select>' +
-      '<ul data-auto="product-list">' +
-      "<li>" +
-      '<span class="ddsweb-price__subtext">£5.00/kg</span>' +
-      "</li>" +
-      "<li>" +
-      '<div class="promotionsWithClubcardPriceContainer">' +
-      '<p class="ddsweb-value-bar__content-subtext">(£3.00/kg)</p>' +
-      "</div>" +
-      '<span class="ddsweb-price__subtext">£7.00/kg</span>' +
-      "</li>" +
-      "<li>" +
-      '<span class="ddsweb-price__subtext">£4.00/kg</span>' +
-      "</li>" +
-      "</ul>",
+    productListHtml([
+      { id: "regular5", name: "Regular £5", unitPrice: "£5.00/kg" },
+      { id: "clubcard", name: "Clubcard", unitPrice: "£7.00/kg", clubcardUnitPrice: "£3.00/kg" },
+      { id: "regular4", name: "Regular £4", unitPrice: "£4.00/kg" },
+    ]),
   );
   t.after(() => {
     env.hooks.resetObservers();
     env.dom.window.close();
   });
 
-  const select = env.document.querySelector("#sort");
-  env.hooks.injectValueOption(select);
-  await tick();
+  env.hooks.sortByUnitPrice();
 
-  const items = env.document.querySelectorAll('[data-auto="product-list"] > li');
-  const prices = [...items].map((li) => li.querySelector('[class*="price__subtext"]').textContent);
-  // Clubcard item (£3.00/kg effective) should be first, then £4.00, then £5.00
-  // This card's effective price is £3.00/kg via clubcard
-  assert.equal(prices[0], "£7.00/kg");
-  assert.equal(prices[1], "£4.00/kg");
-  assert.equal(prices[2], "£5.00/kg");
+  // Clubcard item (£3.00/kg effective) first, then £4.00, then £5.00.
+  assert.deepEqual(sortedTestIds(env), ["clubcard", "regular4", "regular5"]);
+});
+
+test("Value sort survives the product list node being replaced by a re-render", async (t) => {
+  const env = setupDom(
+    sortButtonHtml() +
+      productListHtml([
+        { id: "expensive", name: "Expensive", unitPrice: "£5.00/kg" },
+        { id: "cheap", name: "Cheap", unitPrice: "£2.00/kg" },
+      ]),
+  );
+  t.after(() => {
+    env.hooks.resetObservers();
+    env.dom.window.close();
+  });
+
+  env.hooks.attemptInjection();
+  await tick();
+  assert.deepEqual(sortedTestIds(env), ["cheap", "expensive"]);
+
+  // React replaces the whole list node (sort control untouched): the
+  // product observer must not be left watching the detached old node.
+  const oldList = env.document.querySelector("#list-content");
+  const template = env.document.createElement("template");
+  template.innerHTML = productListHtml([
+    { id: "new-expensive", name: "New expensive", unitPrice: "£4.00/kg" },
+    { id: "new-cheap", name: "New cheap", unitPrice: "£1.50/kg" },
+  ]);
+  oldList.replaceWith(template.content.firstElementChild);
+
+  await delay(env.window, 800);
+
+  assert.deepEqual(sortedTestIds(env), ["new-cheap", "new-expensive"]);
 });

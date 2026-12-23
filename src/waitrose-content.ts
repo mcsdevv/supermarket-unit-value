@@ -9,11 +9,14 @@ import { compareByUnitPrice, getAutoSortSetting, normalizePrice, waitForElement 
   let valueSortActive = false;
 
   // --- Selectors (partial class match for resilience to CSS hash changes) ---
-  const UNIT_PRICE_SELECTOR = '[class*="pricePerUnit___"]';
-  const PRODUCT_GRID_SELECTOR = '[class*="flexGrid___"]';
-  const PRODUCT_CARD_SELECTOR = 'article[class*="productPod___"]';
-  const SORT_CONTAINER_SELECTOR = '[class*="sortBy___"]';
-  const SORT_BUTTON_SELECTOR = '[class*="dropdownButton___"]';
+  // Two-underscore substrings match both class generations.
+  // Legacy search pages use name___hash classes.
+  // New browse pages use Component_name__hash classes.
+  const UNIT_PRICE_SELECTOR = '[class*="pricePerUnit__"]';
+  const PRODUCT_GRID_SELECTOR = '[class*="flexGrid__"]';
+  const PRODUCT_CARD_SELECTOR = 'article[class*="productPod__"]';
+  const SORT_CONTAINER_SELECTOR = '[class*="sortBy__"]';
+  const SORT_BUTTON_SELECTOR = '[class*="dropdownButton__"]';
 
   // --- Waitrose unit price regex ---
   // Handles: "£5.19/litre", "£3.32/kg", "46.7p each", "£1.20 each"
@@ -175,13 +178,35 @@ import { compareByUnitPrice, getAutoSortSetting, normalizePrice, waitForElement 
     if (!btn) {
       return null;
     }
-    return btn.querySelector('[class*="typography___"]');
+    // New frontend: Typography_typography__ span. Legacy search frontend:
+    // A plain text___ span (the typography class is on the button itself).
+    return btn.querySelector('[class*="typography__"]') ?? btn.querySelector("span");
   }
 
   function updateButtonText(container: Element, sortName: string): void {
     const span = getButtonTextSpan(container);
-    if (span) {
+    if (!span) {
+      return;
+    }
+
+    const hasSrOnlyChild = [...span.children].some((child) => child.classList.contains("sr-only"));
+    if (!hasSrOnlyChild) {
       span.textContent = `Sort By, ${sortName}`;
+      return;
+    }
+
+    // The span wraps sr-only "Sort By, " / " selected" around the visible name.
+    // Replace only the visible text node.
+    // The screen-reader announcement structure is preserved.
+    let replaced = false;
+    for (const node of span.childNodes) {
+      if (node.nodeType === Node.TEXT_NODE && node.textContent?.trim()) {
+        node.textContent = replaced ? "" : sortName;
+        replaced = true;
+      }
+    }
+    if (!replaced) {
+      span.append(document.createTextNode(sortName));
     }
   }
 
@@ -275,7 +300,7 @@ import { compareByUnitPrice, getAutoSortSetting, normalizePrice, waitForElement 
     }
 
     // Update text
-    const textEl = label.querySelector('[class*="paragraphHeading___"]');
+    const textEl = label.querySelector('[class*="paragraphHeading__"]');
     if (textEl) {
       textEl.textContent = "Value (Unit Price)";
     }
@@ -346,7 +371,7 @@ import { compareByUnitPrice, getAutoSortSetting, normalizePrice, waitForElement 
 
   function injectIntoOpenDropdown(_container: Element, contentDiv: Element): void {
     // Find the options container (div with label children)
-    const labels = contentDiv.querySelectorAll('label[class*="label___"]');
+    const labels = contentDiv.querySelectorAll('label[class*="label__"]');
     if (labels.length === 0) {
       return;
     }
@@ -370,7 +395,7 @@ import { compareByUnitPrice, getAutoSortSetting, normalizePrice, waitForElement 
     const valueOption = createValueOption(templateLabel);
 
     // Add divider (empty <p> element like the others)
-    const dividers = optionsContainer.querySelectorAll(':scope > p[class*="subtext___"]');
+    const dividers = optionsContainer.querySelectorAll(':scope > p[class*="subtext__"]');
     if (dividers.length > 0) {
       const divider = dividers[0].cloneNode(true);
       optionsContainer.append(divider);
@@ -387,7 +412,7 @@ import { compareByUnitPrice, getAutoSortSetting, normalizePrice, waitForElement 
   function observeNativeSortClicks(container: Element): void {
     container.addEventListener("click", (e) => {
       const target = e.target as HTMLElement;
-      const label = target.closest?.('label[class*="label___"]');
+      const label = target.closest?.('label[class*="label__"]');
       if (!label) {
         return;
       }
