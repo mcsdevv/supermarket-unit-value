@@ -40,23 +40,13 @@ Commitlint also limits commit body lines to 100 characters.
 
 Releases are automated via semantic-release. On push to `main`, the CI workflow analyzes commits since the last release, bumps the version in `manifest.json`, generates a changelog, and creates a GitHub release with the packaged zip. Do not manually edit `CHANGELOG.md`.
 
+Semantic-release owns the version: do not change `version` in `manifest.json` in a PR. The release sets it from the last git tag and the commit types, so each release is higher than the last, which the Chrome Web Store requires.
+
 Each release zip is also uploaded to the Chrome Web Store and submitted for review, so merging a `fix`, `feat`, `perf`, or breaking change to `main` ships to users once Google approves it. Setup and retries are documented in `docs/chrome-web-store-publishing.md`; retry a failed store upload with the manual `publish` action for the existing release tag.
 
 The `@semantic-release/exec` commands in `.releaserc.json` are lodash templates, so shell `${VAR}` syntax there is evaluated as JavaScript and breaks the release.
 
 Browser-extension automation cannot read or click the Chrome Web Store or its developer dashboard (public listing pages can still be fetched over plain HTTP), so ask the owner to do signed-in actions such as replying to reviews or changing dashboard settings.
-
-## Version Bumps
-
-Every PR must bump the `version` field in `manifest.json`. Use semantic versioning:
-
-- **Patch** (e.g. 1.4.0 → 1.4.1): bug fixes, performance improvements
-- **Minor** (e.g. 1.4.0 → 1.5.0): new features
-- **Major** (e.g. 1.4.0 → 2.0.0): breaking changes
-
-This ensures the Chrome Web Store accepts each new upload, which requires a strictly increasing version.
-
-Note that semantic-release overwrites the `manifest.json` version at release time, working from the last git tag, so a PR's bump does not set the released version.
 
 ## Supermarket sites
 
