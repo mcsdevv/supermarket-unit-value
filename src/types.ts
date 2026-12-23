@@ -26,11 +26,17 @@ export interface SortableProduct {
 /** Common test hook shape shared by all site scripts */
 interface SiteTestHooks {
   VALUE_OPTION_ID: string;
-  findSortDropdown: () => HTMLSelectElement | null;
-  injectValueOption: (select: HTMLSelectElement) => void;
+  // Native-<select> sites (Sainsbury's) use the select-based hooks.
+  // Tesco's sort control is now a listbox button.
+  // Its hooks use the findSortButton/getSortMenu fields instead.
+  findSortDropdown?: () => HTMLSelectElement | null;
+  injectValueOption?: ((select: HTMLSelectElement) => void) | (() => boolean);
   observeLabelRerender?: () => void;
-  observeSelectRerender: (select: HTMLSelectElement) => void;
+  observeSelectRerender?: (select: HTMLSelectElement) => void;
   updateDropdownLabel?: (select: HTMLSelectElement, text: string) => void;
+  findSortButton?: () => HTMLButtonElement | null;
+  getSortMenu?: () => Element | null;
+  updateSortButtonLabel?: (text: string) => void;
   waitForElement: (
     selector: string,
     callback: (el: Element) => boolean | void,

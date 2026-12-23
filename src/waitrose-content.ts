@@ -1,5 +1,14 @@
 import type { NormalizedPrice, ParsedPrice, SortableProduct } from "./types";
-import { compareByUnitPrice, getAutoSortSetting, normalizePrice, waitForElement } from "./shared";
+import {
+  compareByUnitPrice,
+  getAutoSortSetting,
+  listingKeyForUrl,
+  mergeSiteOrder,
+  nativeSortLockedForUrl,
+  normalizePrice,
+  restoreSiteOrder,
+  waitForElement,
+} from "./shared";
 
 (function () {
   "use strict";
@@ -7,13 +16,25 @@ import { compareByUnitPrice, getAutoSortSetting, normalizePrice, waitForElement 
   const LOG_PREFIX = "[Waitrose Unit Value]" as const;
   const VALUE_OPTION_NAME = "VALUE_UNIT_PRICE" as const;
   let valueSortActive = false;
+  // Native-sort lock for the current listing (see shared.ts).
+  // URL parameter found live: ?sortBy=<VALUE>, default MOST_POPULAR.
+  const SORT_PARAM = "sortBy";
+  const SORT_DEFAULT = "MOST_POPULAR";
+  const SEARCH_PARAM = "searchTerm";
+  let nativeSortLocked = false;
+  let listingKey = "";
+  // Site-rendered order, captured before Value sorting rearranges pods.
+  let siteOrder: HTMLElement[] = [];
 
   // --- Selectors (partial class match for resilience to CSS hash changes) ---
-  const UNIT_PRICE_SELECTOR = '[class*="pricePerUnit___"]';
-  const PRODUCT_GRID_SELECTOR = '[class*="flexGrid___"]';
-  const PRODUCT_CARD_SELECTOR = 'article[class*="productPod___"]';
-  const SORT_CONTAINER_SELECTOR = '[class*="sortBy___"]';
-  const SORT_BUTTON_SELECTOR = '[class*="dropdownButton___"]';
+  // Two-underscore substrings match both class generations.
+  // Legacy search pages use name___hash classes.
+  // New browse pages use Component_name__hash classes.
+  const UNIT_PRICE_SELECTOR = '[class*="pricePerUnit__"]';
+  const PRODUCT_GRID_SELECTOR = '[class*="flexGrid__"]';
+  const PRODUCT_CARD_SELECTOR = 'article[class*="productPod__"]';
+  const SORT_CONTAINER_SELECTOR = '[class*="sortBy__"]';
+  const SORT_BUTTON_SELECTOR = '[class*="dropdownButton__"]';
 
   // --- Waitrose unit price regex ---
   // Handles: "£5.19/litre", "£3.32/kg", "46.7p each", "£1.20 each"
@@ -90,6 +111,8 @@ import { compareByUnitPrice, getAutoSortSetting, normalizePrice, waitForElement 
       return;
     }
 
+    siteOrder = mergeSiteOrder(siteOrder, cards);
+
     const sortable: SortableProduct[] = cards.map((card) => ({
       element: card,
       priceInfo: extractUnitPrice(card),
@@ -162,7 +185,11 @@ import { compareByUnitPrice, getAutoSortSetting, normalizePrice, waitForElement 
       if (sortTimeout !== null) {
         clearTimeout(sortTimeout);
       }
-      sortTimeout = setTimeout(() => sortByUnitPrice(), 300);
+      sortTimeout = setTimeout(() => {
+        if (valueSortActive) {
+          sortByUnitPrice();
+        }
+      }, 300);
     });
 
     productObserver.observe(grid, { childList: true, subtree: true });
@@ -175,13 +202,35 @@ import { compareByUnitPrice, getAutoSortSetting, normalizePrice, waitForElement 
     if (!btn) {
       return null;
     }
-    return btn.querySelector('[class*="typography___"]');
+    // New frontend: Typography_typography__ span. Legacy search frontend:
+    // A plain text___ span (the typography class is on the button itself).
+    return btn.querySelector('[class*="typography__"]') ?? btn.querySelector("span");
   }
 
   function updateButtonText(container: Element, sortName: string): void {
     const span = getButtonTextSpan(container);
-    if (span) {
+    if (!span) {
+      return;
+    }
+
+    const hasSrOnlyChild = [...span.children].some((child) => child.classList.contains("sr-only"));
+    if (!hasSrOnlyChild) {
       span.textContent = `Sort By, ${sortName}`;
+      return;
+    }
+
+    // The span wraps sr-only "Sort By, " / " selected" around the visible name.
+    // Replace only the visible text node.
+    // The screen-reader announcement structure is preserved.
+    let replaced = false;
+    for (const node of span.childNodes) {
+      if (node.nodeType === Node.TEXT_NODE && node.textContent?.trim()) {
+        node.textContent = replaced ? "" : sortName;
+        replaced = true;
+      }
+    }
+    if (!replaced) {
+      span.append(document.createTextNode(sortName));
     }
   }
 
@@ -237,6 +286,7 @@ import { compareByUnitPrice, getAutoSortSetting, normalizePrice, waitForElement 
   ): void {
     event.stopImmediatePropagation();
     event.preventDefault();
+    nativeSortLocked = false;
     valueSortActive = true;
 
     for (const container of findSortContainers()) {
@@ -275,7 +325,7 @@ import { compareByUnitPrice, getAutoSortSetting, normalizePrice, waitForElement 
     }
 
     // Update text
-    const textEl = label.querySelector('[class*="paragraphHeading___"]');
+    const textEl = label.querySelector('[class*="paragraphHeading__"]');
     if (textEl) {
       textEl.textContent = "Value (Unit Price)";
     }
@@ -346,7 +396,7 @@ import { compareByUnitPrice, getAutoSortSetting, normalizePrice, waitForElement 
 
   function injectIntoOpenDropdown(_container: Element, contentDiv: Element): void {
     // Find the options container (div with label children)
-    const labels = contentDiv.querySelectorAll('label[class*="label___"]');
+    const labels = contentDiv.querySelectorAll('label[class*="label__"]');
     if (labels.length === 0) {
       return;
     }
@@ -370,7 +420,7 @@ import { compareByUnitPrice, getAutoSortSetting, normalizePrice, waitForElement 
     const valueOption = createValueOption(templateLabel);
 
     // Add divider (empty <p> element like the others)
-    const dividers = optionsContainer.querySelectorAll(':scope > p[class*="subtext___"]');
+    const dividers = optionsContainer.querySelectorAll(':scope > p[class*="subtext__"]');
     if (dividers.length > 0) {
       const divider = dividers[0].cloneNode(true);
       optionsContainer.append(divider);
@@ -387,7 +437,7 @@ import { compareByUnitPrice, getAutoSortSetting, normalizePrice, waitForElement 
   function observeNativeSortClicks(container: Element): void {
     container.addEventListener("click", (e) => {
       const target = e.target as HTMLElement;
-      const label = target.closest?.('label[class*="label___"]');
+      const label = target.closest?.('label[class*="label__"]');
       if (!label) {
         return;
       }
@@ -398,12 +448,50 @@ import { compareByUnitPrice, getAutoSortSetting, normalizePrice, waitForElement 
       }
 
       // User clicked a native sort option
+      nativeSortLocked = true;
+      const wasValueActive = valueSortActive;
       valueSortActive = false;
       if (buttonObserver) {
         buttonObserver.disconnect();
         buttonObserver = null;
       }
+      if (productObserver) {
+        productObserver.disconnect();
+        productObserver = null;
+      }
+      if (wasValueActive) {
+        restoreWaitroseSiteState(container, label, radio);
+      }
     });
+  }
+
+  // Picking the option the site already has selected (usually the default)
+  // Makes the site do nothing: no re-render, button text untouched. Put
+  // Pods back in site order and show the picked option ourselves.
+  // For other picks the site re-renders right after, overwriting this.
+  function restoreWaitroseSiteState(
+    container: Element,
+    label: Element,
+    radio: HTMLInputElement,
+  ): void {
+    const grid = getProductGrid();
+    if (grid) {
+      restoreSiteOrder(mergeSiteOrder(siteOrder, getProductCards(grid)));
+    }
+
+    radio.checked = true;
+    for (const r of container.querySelectorAll('input[type="radio"]')) {
+      if ((r as HTMLInputElement).name === VALUE_OPTION_NAME) {
+        (r as HTMLInputElement).checked = false;
+      }
+    }
+
+    const name =
+      label.querySelector('[class*="paragraphHeading__"]')?.textContent?.trim() ||
+      label.textContent?.replace(/\s+/g, " ").trim();
+    if (name) {
+      updateAllButtonTexts(name);
+    }
   }
 
   // --- Injection orchestration ---
@@ -412,9 +500,21 @@ import { compareByUnitPrice, getAutoSortSetting, normalizePrice, waitForElement 
   let stopProductGridWatch: (() => void) | null = null;
 
   function autoActivateValueSort(): void {
+    // Preserved across same-listing navigation: re-sort and re-observe
+    // Against possibly replaced nodes, whatever the auto-sort setting.
+    if (valueSortActive) {
+      sortByUnitPrice();
+      observeProductGrid();
+      updateAllButtonTexts("Value (Unit Price)");
+      observeButtonRerender();
+      return;
+    }
+    if (nativeSortLocked) {
+      return;
+    }
     void (async () => {
       const autoSort = await getAutoSortSetting();
-      if (autoSort) {
+      if (autoSort && !nativeSortLocked && !valueSortActive) {
         valueSortActive = true;
         sortByUnitPrice();
         observeProductGrid();
@@ -470,6 +570,10 @@ import { compareByUnitPrice, getAutoSortSetting, normalizePrice, waitForElement 
     const loc = document.location;
     console.log(`${LOG_PREFIX} Initializing on ${loc.href}`);
 
+    const initialUrl = new URL(loc.href);
+    listingKey = listingKeyForUrl(initialUrl, SEARCH_PARAM);
+    nativeSortLocked = nativeSortLockedForUrl(initialUrl, SORT_PARAM, SORT_DEFAULT);
+
     // Gate on product grid before looking for sort controls
     stopProductGridWatch = waitForElement(PRODUCT_GRID_SELECTOR, () => attemptInjection(), 10_000, {
       logPrefix: LOG_PREFIX,
@@ -482,7 +586,21 @@ import { compareByUnitPrice, getAutoSortSetting, normalizePrice, waitForElement 
       if (loc.href !== lastUrl) {
         lastUrl = loc.href;
         console.log(`${LOG_PREFIX} SPA navigation to ${loc.href}`);
-        resetObservers();
+        const url = new URL(loc.href);
+        const newKey = listingKeyForUrl(url, SEARCH_PARAM);
+        if (newKey !== listingKey) {
+          // New search or category: lock from the new URL and start fresh.
+          listingKey = newKey;
+          nativeSortLocked = nativeSortLockedForUrl(url, SORT_PARAM, SORT_DEFAULT);
+          resetObservers();
+        } else {
+          // Same listing: keep Value/lock state; rebind against replaced
+          // Nodes (the grid observer watches a specific grid element).
+          if (productObserver) {
+            productObserver.disconnect();
+            productObserver = null;
+          }
+        }
         stopProductGridWatch = waitForElement(
           PRODUCT_GRID_SELECTOR,
           () => attemptInjection(),
@@ -494,6 +612,7 @@ import { compareByUnitPrice, getAutoSortSetting, normalizePrice, waitForElement 
   }
 
   function resetObservers(): void {
+    siteOrder = [];
     valueSortActive = false;
     if (productObserver) {
       productObserver.disconnect();
