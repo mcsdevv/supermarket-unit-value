@@ -1,3 +1,10 @@
+## [1.4.3](https://github.com/mcsdevv/supermarket-unit-value/compare/v1.4.2...v1.4.3) (2026-12-23)
+
+
+### Bug Fixes
+
+* get value sort working again on Tesco, Sainsbury's and Waitrose ([#46](https://github.com/mcsdevv/supermarket-unit-value/issues/46)) ([edc6602](https://github.com/mcsdevv/supermarket-unit-value/commit/edc66028a0f80fb7838a784f8d98ea0fba33f83e))
+
 ## [1.4.2](https://github.com/mcsdevv/supermarket-unit-value/compare/v1.4.1...v1.4.2) (2026-02-14)
 
 
