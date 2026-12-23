@@ -134,9 +134,12 @@ function createProductGrid(doc, products) {
   return grid;
 }
 
-function setupDom(bodyHtml = "") {
+function setupDom(
+  bodyHtml = "",
+  url = "https://www.waitrose.com/ecom/shop/browse/groceries/fresh_and_chilled",
+) {
   const dom = new JSDOM(`<!doctype html><html><body>${bodyHtml}</body></html>`, {
-    url: "https://www.waitrose.com/ecom/shop/browse/groceries/fresh_and_chilled",
+    url,
     runScripts: "outside-only",
     pretendToBeVisual: true,
   });
@@ -893,4 +896,255 @@ test("new frontend: observeProductGrid re-sorts appended pods (Load more)", asyn
   await delay(env.window, 500);
 
   assert.equal(newGridNames(grid)[0], "New cheap");
+});
+
+// --- Native-sort override (auto-sort must not fight the shop's own sort) ---
+// Waitrose URL parameter (found live): ?sortBy=<VALUE>, default MOST_POPULAR
+// (absent from fresh listing URLs).
+
+const WAITROSE_BROWSE_URL = "https://www.waitrose.com/ecom/shop/browse/groceries/fresh_and_chilled";
+
+function appendPod(env, grid, product) {
+  const extra = createProductGridNew(env.document, [product]);
+  grid.append(extra.firstElementChild);
+}
+
+test("auto-sort does not override ?sortBy=PRICE_LOW_2_HIGH already in the URL", async (t) => {
+  const env = setupDom("", `${WAITROSE_BROWSE_URL}?sortBy=PRICE_LOW_2_HIGH`);
+  t.after(() => {
+    env.hooks.resetObservers();
+    env.dom.window.close();
+  });
+
+  const grid = createProductGridNew(env.document, [
+    { name: "Expensive", unitPrice: "£5.00/kg" },
+    { name: "Cheap", unitPrice: "£2.00/kg" },
+  ]);
+  env.document.body.append(grid);
+  const sort = createSortContainerNew(env.document);
+  env.document.body.append(sort.container);
+
+  env.hooks.init();
+  await delay(env.window, 60);
+
+  assert.equal(env.hooks.valueSortActive, false);
+  assert.deepEqual(newGridNames(grid), ["Expensive", "Cheap"]);
+});
+
+test("native pick stays native through same-listing SPA navigation and load-more", async (t) => {
+  const env = setupDom("", WAITROSE_BROWSE_URL);
+  t.after(() => {
+    env.hooks.resetObservers();
+    env.dom.window.close();
+  });
+
+  const grid = createProductGridNew(env.document, [
+    { name: "Expensive", unitPrice: "£5.00/kg" },
+    { name: "Cheap", unitPrice: "£2.00/kg" },
+  ]);
+  env.document.body.append(grid);
+  const sort = createSortContainerNew(env.document);
+  env.document.body.append(sort.container);
+
+  env.hooks.init();
+  await delay(env.window, 60);
+  assert.equal(env.hooks.valueSortActive, true);
+  assert.deepEqual(newGridNames(grid), ["Cheap", "Expensive"]);
+
+  env.hooks.injectValueOption(sort.container);
+  const options = createDropdownOptionsNew(env.document, ["MOST_POPULAR", "PRICE_LOW_2_HIGH"]);
+  sort.contentWrapper.append(options);
+  await delay(env.window, 30);
+
+  sort.contentWrapper.querySelector('label[data-item-value="PRICE_LOW_2_HIGH"]').click();
+  await delay(env.window, 30);
+  assert.equal(env.hooks.valueSortActive, false);
+
+  // Site navigates in-page to the chosen native sort (same listing).
+  env.window.history.pushState({}, "", `${WAITROSE_BROWSE_URL}?sortBy=PRICE_LOW_2_HIGH`);
+  env.document.body.append(env.document.createElement("div"));
+  await delay(env.window, 60);
+
+  // Load more appends a cheaper pod: native order must be left alone.
+  appendPod(env, grid, { name: "New cheapest", unitPrice: "£1.00/kg" });
+  await delay(env.window, 800);
+
+  assert.equal(
+    env.hooks.valueSortActive,
+    false,
+    "native choice must survive navigation + load-more",
+  );
+  assert.deepEqual(newGridNames(grid), ["Expensive", "Cheap", "New cheapest"]);
+});
+
+test("Value re-pick stays through load-more after same-listing navigation", async (t) => {
+  const env = setupDom("", WAITROSE_BROWSE_URL);
+  t.after(() => {
+    env.hooks.resetObservers();
+    env.dom.window.close();
+  });
+
+  const grid = createProductGridNew(env.document, [
+    { name: "Expensive", unitPrice: "£5.00/kg" },
+    { name: "Cheap", unitPrice: "£2.00/kg" },
+  ]);
+  env.document.body.append(grid);
+  const sort = createSortContainerNew(env.document);
+  env.document.body.append(sort.container);
+
+  setAutoSortSetting(env.window, false);
+  env.hooks.init();
+  await delay(env.window, 60);
+
+  env.hooks.injectValueOption(sort.container);
+  const options = createDropdownOptionsNew(env.document, ["MOST_POPULAR", "PRICE_LOW_2_HIGH"]);
+  sort.contentWrapper.append(options);
+  await delay(env.window, 30);
+
+  // Native first, then Value again.
+  sort.contentWrapper.querySelector('label[data-item-value="PRICE_LOW_2_HIGH"]').click();
+  await delay(env.window, 30);
+  sort.contentWrapper.querySelector('input[name="VALUE_UNIT_PRICE"]').closest("label").click();
+  await delay(env.window, 30);
+  assert.equal(env.hooks.valueSortActive, true);
+  assert.deepEqual(newGridNames(grid), ["Cheap", "Expensive"]);
+
+  env.window.history.pushState({}, "", `${WAITROSE_BROWSE_URL}?sortBy=PRICE_LOW_2_HIGH`);
+  env.document.body.append(env.document.createElement("div"));
+  await delay(env.window, 60);
+
+  appendPod(env, grid, { name: "New cheapest", unitPrice: "£1.00/kg" });
+  await delay(env.window, 800);
+
+  assert.equal(env.hooks.valueSortActive, true, "Value choice must survive navigation + load-more");
+  assert.deepEqual(newGridNames(grid), ["New cheapest", "Cheap", "Expensive"]);
+});
+
+test("auto-sort applies again on a different category after a URL-locked native sort", async (t) => {
+  const env = setupDom("", `${WAITROSE_BROWSE_URL}?sortBy=PRICE_LOW_2_HIGH`);
+  t.after(() => {
+    env.hooks.resetObservers();
+    env.dom.window.close();
+  });
+
+  const grid = createProductGridNew(env.document, [
+    { name: "Expensive", unitPrice: "£5.00/kg" },
+    { name: "Cheap", unitPrice: "£2.00/kg" },
+  ]);
+  env.document.body.append(grid);
+  const sort = createSortContainerNew(env.document);
+  env.document.body.append(sort.container);
+
+  env.hooks.init();
+  await delay(env.window, 60);
+  assert.equal(env.hooks.valueSortActive, false);
+
+  env.window.history.pushState(
+    {},
+    "",
+    "https://www.waitrose.com/ecom/shop/browse/groceries/drinks",
+  );
+  env.document.body.append(env.document.createElement("div"));
+  await delay(env.window, 800);
+
+  assert.equal(env.hooks.valueSortActive, true, "auto-sort should apply on the new category");
+  assert.deepEqual(newGridNames(grid), ["Cheap", "Expensive"]);
+});
+
+// --- Listing key: incidental params must not reset the listing ---
+
+test("native default pick stays native when SPA URL gains an incidental param", async (t) => {
+  const env = setupDom("", WAITROSE_BROWSE_URL);
+  t.after(() => {
+    env.hooks.resetObservers();
+    env.dom.window.close();
+  });
+
+  const grid = createProductGridNew(env.document, [
+    { name: "Expensive", unitPrice: "£5.00/kg" },
+    { name: "Cheap", unitPrice: "£2.00/kg" },
+  ]);
+  env.document.body.append(grid);
+  const sort = createSortContainerNew(env.document);
+  env.document.body.append(sort.container);
+
+  env.hooks.init();
+  await delay(env.window, 60);
+  assert.equal(env.hooks.valueSortActive, true);
+
+  env.hooks.injectValueOption(sort.container);
+  const options = createDropdownOptionsNew(env.document, ["MOST_POPULAR", "PRICE_LOW_2_HIGH"]);
+  sort.contentWrapper.append(options);
+  await delay(env.window, 30);
+
+  // User explicitly picks the native default (Popularity).
+  sort.contentWrapper.querySelector('label[data-item-value="MOST_POPULAR"]').click();
+  await delay(env.window, 30);
+  assert.equal(env.hooks.valueSortActive, false);
+
+  env.window.history.pushState({}, "", `${WAITROSE_BROWSE_URL}?sortBy=MOST_POPULAR&_gl=1*abc`);
+  env.document.body.append(env.document.createElement("div"));
+  await delay(env.window, 60);
+
+  appendPod(env, grid, { name: "New cheapest", unitPrice: "£1.00/kg" });
+  await delay(env.window, 800);
+
+  assert.equal(
+    env.hooks.valueSortActive,
+    false,
+    "incidental params must not reset the listing lock",
+  );
+  assert.deepEqual(newGridNames(grid), ["Expensive", "Cheap", "New cheapest"]);
+});
+
+// --- Default pick restore: site does nothing, extension must restore ---
+
+test("picking Popularity while Value is active restores site order and button text", async (t) => {
+  const env = setupDom("", WAITROSE_BROWSE_URL);
+  t.after(() => {
+    env.hooks.resetObservers();
+    env.dom.window.close();
+  });
+
+  const grid = createProductGridNew(env.document, [
+    { name: "Expensive", unitPrice: "£5.00/kg" },
+    { name: "Cheap", unitPrice: "£2.00/kg" },
+  ]);
+  env.document.body.append(grid);
+  const sort = createSortContainerNew(env.document);
+  env.document.body.append(sort.container);
+
+  env.hooks.init();
+  await delay(env.window, 60);
+  assert.equal(env.hooks.valueSortActive, true);
+  assert.deepEqual(newGridNames(grid), ["Cheap", "Expensive"]);
+  assert.ok(sort.span.textContent.includes("Value (Unit Price)"));
+
+  env.hooks.injectValueOption(sort.container);
+  const options = createDropdownOptionsNew(env.document, ["MOST_POPULAR", "PRICE_LOW_2_HIGH"]);
+  sort.contentWrapper.append(options);
+  await delay(env.window, 30);
+
+  // Site already thinks Popularity is selected: clicking it changes nothing.
+  sort.contentWrapper.querySelector('label[data-item-value="MOST_POPULAR"]').click();
+  await delay(env.window, 30);
+
+  assert.equal(env.hooks.valueSortActive, false);
+  assert.deepEqual(
+    newGridNames(grid),
+    ["Expensive", "Cheap"],
+    "products must return to site-rendered order",
+  );
+  assert.ok(
+    sort.span.textContent.includes("Popularity"),
+    `button should show Popularity, got: ${sort.span.textContent}`,
+  );
+  assert.ok(!sort.span.textContent.includes("Value (Unit Price)"));
+  assert.equal(sort.srPrefix.textContent, "Sort By, ");
+  assert.equal(sort.srSuffix.textContent, "selected");
+
+  // Load-more arrivals after restore stay in site order (appended last).
+  appendPod(env, grid, { name: "New cheapest", unitPrice: "£1.00/kg" });
+  await delay(env.window, 800);
+  assert.deepEqual(newGridNames(grid), ["Expensive", "Cheap", "New cheapest"]);
 });

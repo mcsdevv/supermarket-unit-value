@@ -2,8 +2,12 @@ import {
   VALUE_OPTION_ID,
   compareByUnitPrice,
   getAutoSortSetting,
+  listingKeyForUrl,
+  mergeSiteOrder,
+  nativeSortLockedForUrl,
   normalizePrice,
   parseUnitPrice,
+  restoreSiteOrder,
   waitForElement,
 } from "./shared";
 import type { SortableProduct } from "./types";
@@ -14,6 +18,14 @@ import type { SortableProduct } from "./types";
   const LOG_PREFIX = "[Sainsburys Unit Value]" as const;
   const VALUE_OPTION_TEXT = "Value (Unit Price)" as const;
   let valueSortActive = false;
+  // Native-sort lock for the current listing (see shared.ts).
+  const SORT_PARAM = "sort";
+  const SORT_DEFAULT = "-relevance";
+  const SEARCH_PARAM = "searchTerm";
+  let nativeSortLocked = false;
+  let listingKey = "";
+  // Site-rendered order, captured before Value sorting rearranges wrappers.
+  let siteOrder: HTMLElement[] = [];
 
   // --- Selectors ---
   // Live gw-* markup: the product grid is a div.
@@ -172,6 +184,20 @@ import type { SortableProduct } from "./types";
     }
   }
 
+  // Picking the option the site already has selected (usually the default)
+  // Makes the site do nothing: no re-render. Put wrappers back in site
+  // Order inside their own parents and reassign grid areas to match.
+  // For other picks the site re-renders right after, overwriting this.
+  function restoreSainsburysSiteState(): void {
+    const current = getProductLists().flatMap((list) => getProductCards(list));
+    restoreSiteOrder(mergeSiteOrder(siteOrder, current));
+    for (const list of getProductLists()) {
+      getProductCards(list).forEach((wrapper, index) => {
+        wrapper.style.gridArea = `item${index}`;
+      });
+    }
+  }
+
   // Split grids (two product-grid siblings after SPA navigation) hold one
   // Logical result set, but React owns every wrapper subtree: a wrapper
   // Must never change parent, or React's later removeChild/insertBefore
@@ -255,6 +281,8 @@ import type { SortableProduct } from "./types";
       console.warn(`${LOG_PREFIX} No product cards found`);
       return;
     }
+
+    siteOrder = mergeSiteOrder(siteOrder, cards);
 
     const sortable: SortableProduct[] = cards.map((card) => ({
       element: card,
@@ -382,13 +410,19 @@ import type { SortableProduct } from "./types";
         "change",
         (e) => {
           if (select.value === VALUE_OPTION_ID) {
+            nativeSortLocked = false;
             valueSortActive = true;
             e.stopImmediatePropagation();
             e.preventDefault();
             sortByUnitPrice();
             observeProductList();
           } else {
+            nativeSortLocked = true;
+            const wasValueActive = valueSortActive;
             deactivateValueSort();
+            if (wasValueActive) {
+              restoreSainsburysSiteState();
+            }
           }
         },
         true,
@@ -396,7 +430,7 @@ import type { SortableProduct } from "./types";
       boundSelects.add(select);
     }
 
-    if (autoActivate && !valueSortActive) {
+    if (autoActivate && !valueSortActive && !nativeSortLocked) {
       void (async () => {
         const autoSort = await getAutoSortSetting();
         if (!autoSort || valueSortActive) {
@@ -563,6 +597,10 @@ import type { SortableProduct } from "./types";
     const loc = document.location;
     console.log(`${LOG_PREFIX} Initializing on ${loc.href}`);
 
+    const initialUrl = new URL(loc.href);
+    listingKey = listingKeyForUrl(initialUrl, SEARCH_PARAM);
+    nativeSortLocked = nativeSortLockedForUrl(initialUrl, SORT_PARAM, SORT_DEFAULT);
+
     stopProductListWatch = waitForElement(PRODUCT_LIST_SELECTOR, () => attemptInjection(), 10_000, {
       logPrefix: LOG_PREFIX,
     });
@@ -573,7 +611,16 @@ import type { SortableProduct } from "./types";
       if (loc.href !== lastUrl) {
         lastUrl = loc.href;
         console.log(`${LOG_PREFIX} SPA navigation to ${loc.href}`);
-        // Preserve Value mode across SPA navigation/pagination.
+        const url = new URL(loc.href);
+        const newKey = listingKeyForUrl(url, SEARCH_PARAM);
+        if (newKey !== listingKey) {
+          // New search or category: lock from the new URL and start fresh.
+          listingKey = newKey;
+          nativeSortLocked = nativeSortLockedForUrl(url, SORT_PARAM, SORT_DEFAULT);
+          siteOrder = [];
+          deactivateValueSort();
+        }
+        // Same listing: preserve Value/lock state across pagination.
         // Only tear down the per-page observers here.
         // bindSortDropdown restores selection and re-sorts on the new page.
         // Switching away via the change handler still deactivates.

@@ -2,8 +2,12 @@ import {
   VALUE_OPTION_ID,
   compareByUnitPrice,
   getAutoSortSetting,
+  listingKeyForUrl,
+  mergeSiteOrder,
+  nativeSortLockedForUrl,
   normalizePrice,
   parseUnitPrice,
+  restoreSiteOrder,
   waitForElement,
 } from "./shared";
 import type { SortableProduct } from "./types";
@@ -14,6 +18,14 @@ import type { SortableProduct } from "./types";
   const LOG_PREFIX = "[Tesco Unit Value]" as const;
   const VALUE_OPTION_TEXT = "Value (Unit Price)" as const;
   let valueSortActive = false;
+  // Native-sort lock for the current listing (see shared.ts).
+  const SORT_PARAM = "sortBy";
+  const SORT_DEFAULT = "relevance";
+  const SEARCH_PARAM = "query";
+  let nativeSortLocked = false;
+  let listingKey = "";
+  // Site-rendered order, captured before Value sorting rearranges cards.
+  let siteOrder: HTMLLIElement[] = [];
 
   // --- Selectors ---
   const UNIT_PRICE_SELECTOR = '[class*="price__subtext"]';
@@ -118,6 +130,8 @@ import type { SortableProduct } from "./types";
       console.warn(`${LOG_PREFIX} No product cards found`);
       return;
     }
+
+    siteOrder = mergeSiteOrder(siteOrder, cards);
 
     const sortable: SortableProduct[] = cards.map((card) => ({
       element: card,
@@ -342,6 +356,29 @@ import type { SortableProduct } from "./types";
   // Pagination and filter links carry Tesco's real sortBy values.
   let menuClickBound = false;
 
+  // Picking the option Tesco already has selected (usually the default)
+  // Makes Tesco do nothing: no re-render, label untouched. Put the
+  // Products back in site order and show the picked option ourselves.
+  // For other picks Tesco re-renders right after, overwriting this.
+  function restoreTescoSiteState(pickedOption: Element, menu: Element): void {
+    const list = getProductList();
+    if (list) {
+      restoreSiteOrder(mergeSiteOrder(siteOrder, getProductCards(list)));
+    }
+
+    for (const option of menu.querySelectorAll('[role="option"]')) {
+      option.setAttribute("aria-selected", option === pickedOption ? "true" : "false");
+    }
+    syncCheckIcons(menu);
+
+    const label =
+      pickedOption.querySelector(".option-label")?.textContent?.trim() ||
+      pickedOption.textContent?.trim();
+    if (label) {
+      updateSortButtonLabel(label);
+    }
+  }
+
   function onSortMenuClick(event: MouseEvent): void {
     const target = event.target as Element | null;
     const option = target?.closest?.('[role="option"]');
@@ -354,6 +391,7 @@ import type { SortableProduct } from "./types";
     }
 
     if (option.id === VALUE_OPTION_ELEMENT_ID) {
+      nativeSortLocked = false;
       event.stopImmediatePropagation();
       event.preventDefault();
       activateValueSort();
@@ -363,7 +401,12 @@ import type { SortableProduct } from "./types";
         button.click();
       }
     } else {
+      nativeSortLocked = true;
+      const wasValueActive = valueSortActive;
       deactivateValueSort();
+      if (wasValueActive) {
+        restoreTescoSiteState(option, menu);
+      }
     }
   }
 
@@ -375,6 +418,10 @@ import type { SortableProduct } from "./types";
   function bindSortDropdown(source: string): void {
     console.log(`${LOG_PREFIX} Sort dropdown ${source}`);
 
+    if (!listingKey) {
+      seedNativeLock(new URL(document.location.href));
+    }
+
     if (!menuClickBound) {
       document.addEventListener("click", onSortMenuClick, true);
       menuClickBound = true;
@@ -383,7 +430,7 @@ import type { SortableProduct } from "./types";
 
     void (async () => {
       const autoSort = await getAutoSortSetting();
-      if (autoSort && !valueSortActive) {
+      if (autoSort && !valueSortActive && !nativeSortLocked) {
         activateValueSort();
       }
     })();
@@ -431,6 +478,7 @@ import type { SortableProduct } from "./types";
   }
 
   function resetState(): void {
+    siteOrder = [];
     deactivateValueSort();
     if (menuObserver) {
       menuObserver.disconnect();
@@ -456,9 +504,16 @@ import type { SortableProduct } from "./types";
     });
   }
 
+  function seedNativeLock(url: URL): void {
+    listingKey = listingKeyForUrl(url, SEARCH_PARAM);
+    nativeSortLocked = nativeSortLockedForUrl(url, SORT_PARAM, SORT_DEFAULT);
+  }
+
   function init(): void {
     const loc = document.location;
     console.log(`${LOG_PREFIX} Initializing on ${loc.href}`);
+
+    seedNativeLock(new URL(loc.href));
 
     const productListSelector = PRODUCT_LIST_SELECTORS.join(", ");
 
@@ -474,10 +529,19 @@ import type { SortableProduct } from "./types";
       if (loc.href !== lastUrl) {
         lastUrl = loc.href;
         console.log(`${LOG_PREFIX} SPA navigation to ${loc.href}`);
-        resetState();
-        if (isGroceriesPage()) {
-          startProductListWatch(productListSelector);
+        const url = new URL(loc.href);
+        const newKey = listingKeyForUrl(url, SEARCH_PARAM);
+        if (newKey !== listingKey) {
+          listingKey = newKey;
+          nativeSortLocked = nativeSortLockedForUrl(url, SORT_PARAM, SORT_DEFAULT);
+          resetState();
+          if (isGroceriesPage()) {
+            startProductListWatch(productListSelector);
+          }
         }
+        // Same listing (pagination / sort change): keep locked and
+        // Value-active state. Observers are body-level and the click
+        // Delegation lives on document, so they survive the re-render.
       }
     }).observe(document.body, { childList: true, subtree: true });
   }

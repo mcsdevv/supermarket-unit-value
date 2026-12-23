@@ -109,7 +109,7 @@ function installFakeReact(env) {
   });
 }
 
-function openMenu(env, selectedId = "relevance") {
+function openMenu(env, selectedId = "relevance", { ignoreSelectedClick = false } = {}) {
   const { document } = env;
   closeMenu(env);
   const wrap = document.querySelector("#sort-wrap");
@@ -119,6 +119,11 @@ function openMenu(env, selectedId = "relevance") {
   menu.addEventListener("click", (event) => {
     const optionButton = event.target.closest?.('[role="option"]');
     if (!optionButton || optionButton.id.endsWith("-value-sort")) {
+      return;
+    }
+    if (ignoreSelectedClick && optionButton.getAttribute("aria-selected") === "true") {
+      // Site already considers this option selected: clicking it is a no-op.
+      closeMenu(env);
       return;
     }
     const label = optionButton.querySelector(".option-label")?.textContent;
@@ -424,7 +429,7 @@ test("choosing a native option turns Value mode off", async (t) => {
   list.append(template.content.firstElementChild);
   await delay(env.window, 500);
 
-  assert.deepEqual(sortedTestIds(env), ["cheap", "expensive", "newest"]);
+  assert.deepEqual(sortedTestIds(env), ["expensive", "cheap", "newest"]);
 });
 
 test("Value mode survives a React re-render of the menu, button label and products", async (t) => {
@@ -722,4 +727,311 @@ test("Value sort survives the product list node being replaced by a re-render", 
   await delay(env.window, 800);
 
   assert.deepEqual(sortedTestIds(env), ["new-cheap", "new-expensive"]);
+});
+
+// --- Native-sort override (auto-sort must not fight the shop's own sort) ---
+
+test("auto-sort does not override a non-default sortBy already in the URL", async (t) => {
+  const env = setupDom(
+    sortButtonHtml() +
+      productListHtml([
+        { id: "expensive", name: "Expensive", unitPrice: "£5.00/kg" },
+        { id: "cheap", name: "Cheap", unitPrice: "£2.00/kg" },
+      ]),
+    "https://www.tesco.com/shop/en-GB/search?query=milk&sortBy=price-ascending",
+  );
+  t.after(() => {
+    env.hooks.resetObservers();
+    env.dom.window.close();
+  });
+
+  env.hooks.attemptInjection();
+  await tick();
+  await delay(env.window, 30);
+
+  assert.equal(env.hooks.valueSortActive, false);
+  assert.deepEqual(sortedTestIds(env), ["expensive", "cheap"]);
+  assert.equal(
+    env.document.querySelector("#sort-dropdown").getAttribute("aria-label"),
+    "Sort products: Relevance",
+  );
+});
+
+test("picking a native sort stays native through same-listing SPA pagination", async (t) => {
+  const env = setupDom(
+    sortButtonHtml() +
+      productListHtml([
+        { id: "expensive", name: "Expensive", unitPrice: "£5.00/kg" },
+        { id: "cheap", name: "Cheap", unitPrice: "£2.00/kg" },
+      ]),
+  );
+  t.after(() => {
+    env.hooks.resetObservers();
+    env.dom.window.close();
+  });
+  installFakeReact(env);
+
+  env.hooks.init();
+  await delay(env.window, 30);
+  assert.equal(env.hooks.valueSortActive, true);
+  assert.deepEqual(sortedTestIds(env), ["cheap", "expensive"]);
+
+  openMenu(env);
+  await delay(env.window, 30);
+  env.document.querySelector("#sort-dropdown-menu-option-price-ascending").click();
+  await delay(env.window, 30);
+  assert.equal(env.hooks.valueSortActive, false);
+
+  // SPA pagination within the same listing. The link carries the default
+  // sortBy=relevance, which must not count as a fresh choice either way.
+  env.window.history.pushState(
+    {},
+    "",
+    "/shop/en-GB/search?query=milk&sortBy=relevance&page=2&count=24",
+  );
+  const oldList = env.document.querySelector("#list-content");
+  const template = env.document.createElement("template");
+  template.innerHTML = productListHtml([
+    { id: "page2-expensive", name: "Page2 expensive", unitPrice: "£4.00/kg" },
+    { id: "page2-cheap", name: "Page2 cheap", unitPrice: "£1.50/kg" },
+  ]);
+  oldList.replaceWith(template.content.firstElementChild);
+  env.document.body.append(env.document.createElement("div"));
+
+  await delay(env.window, 800);
+
+  assert.equal(env.hooks.valueSortActive, false, "native choice must survive pagination");
+  assert.deepEqual(sortedTestIds(env), ["page2-expensive", "page2-cheap"]);
+});
+
+test("Value choice survives same-listing pagination carrying a non-default sortBy", async (t) => {
+  const env = setupDom(
+    sortButtonHtml() +
+      productListHtml([
+        { id: "expensive", name: "Expensive", unitPrice: "£5.00/kg" },
+        { id: "cheap", name: "Cheap", unitPrice: "£2.00/kg" },
+      ]),
+  );
+  t.after(() => {
+    env.hooks.resetObservers();
+    env.dom.window.close();
+  });
+  setAutoSortSetting(env.window, false);
+
+  env.hooks.init();
+  await delay(env.window, 30);
+  openMenu(env);
+  await delay(env.window, 30);
+  valueOption(env).click();
+  await delay(env.window, 30);
+  assert.equal(env.hooks.valueSortActive, true);
+  assert.deepEqual(sortedTestIds(env), ["cheap", "expensive"]);
+
+  env.window.history.pushState(
+    {},
+    "",
+    "/shop/en-GB/search?query=milk&sortBy=price-ascending&page=2&count=24",
+  );
+  const oldList = env.document.querySelector("#list-content");
+  const template = env.document.createElement("template");
+  template.innerHTML = productListHtml([
+    { id: "page2-expensive", name: "Page2 expensive", unitPrice: "£4.00/kg" },
+    { id: "page2-cheap", name: "Page2 cheap", unitPrice: "£1.50/kg" },
+  ]);
+  oldList.replaceWith(template.content.firstElementChild);
+  env.document.body.append(env.document.createElement("div"));
+
+  await delay(env.window, 800);
+
+  assert.equal(env.hooks.valueSortActive, true, "Value choice must survive pagination");
+  assert.deepEqual(sortedTestIds(env), ["page2-cheap", "page2-expensive"]);
+});
+
+test("auto-sort applies again on a new search after a native pick", async (t) => {
+  const env = setupDom(
+    sortButtonHtml() +
+      productListHtml([
+        { id: "expensive", name: "Expensive", unitPrice: "£5.00/kg" },
+        { id: "cheap", name: "Cheap", unitPrice: "£2.00/kg" },
+      ]),
+  );
+  t.after(() => {
+    env.hooks.resetObservers();
+    env.dom.window.close();
+  });
+  installFakeReact(env);
+
+  env.hooks.init();
+  await delay(env.window, 30);
+  openMenu(env);
+  await delay(env.window, 30);
+  env.document.querySelector("#sort-dropdown-menu-option-price-ascending").click();
+  await delay(env.window, 30);
+  assert.equal(env.hooks.valueSortActive, false);
+
+  env.window.history.pushState({}, "", "/shop/en-GB/search?query=bread");
+  const oldList = env.document.querySelector("#list-content");
+  const template = env.document.createElement("template");
+  template.innerHTML = productListHtml([
+    { id: "loaf-expensive", name: "Loaf expensive", unitPrice: "£3.00/kg" },
+    { id: "loaf-cheap", name: "Loaf cheap", unitPrice: "£1.00/kg" },
+  ]);
+  oldList.replaceWith(template.content.firstElementChild);
+  env.document.body.append(env.document.createElement("div"));
+
+  await delay(env.window, 800);
+
+  assert.equal(env.hooks.valueSortActive, true, "auto-sort should apply on the new search");
+  assert.deepEqual(sortedTestIds(env), ["loaf-cheap", "loaf-expensive"]);
+});
+
+// --- Listing key: incidental tracking params must not reset the listing ---
+
+test("native pick stays native when pagination URL carries a _gl tracking param", async (t) => {
+  const env = setupDom(
+    sortButtonHtml() +
+      productListHtml([
+        { id: "expensive", name: "Expensive", unitPrice: "£5.00/kg" },
+        { id: "cheap", name: "Cheap", unitPrice: "£2.00/kg" },
+      ]),
+  );
+  t.after(() => {
+    env.hooks.resetObservers();
+    env.dom.window.close();
+  });
+  installFakeReact(env);
+
+  env.hooks.init();
+  await delay(env.window, 30);
+  openMenu(env);
+  await delay(env.window, 30);
+  env.document.querySelector("#sort-dropdown-menu-option-price-ascending").click();
+  await delay(env.window, 30);
+  assert.equal(env.hooks.valueSortActive, false);
+
+  // Real Tesco page-2 URL shape, tracking param and fragment included.
+  env.window.history.pushState(
+    {},
+    "",
+    "/shop/en-GB/search?query=milk&sortBy=relevance&page=2&count=24&_gl=1*abc#top",
+  );
+  const oldList = env.document.querySelector("#list-content");
+  const template = env.document.createElement("template");
+  template.innerHTML = productListHtml([
+    { id: "page2-expensive", name: "Page2 expensive", unitPrice: "£4.00/kg" },
+    { id: "page2-cheap", name: "Page2 cheap", unitPrice: "£1.50/kg" },
+  ]);
+  oldList.replaceWith(template.content.firstElementChild);
+  env.document.body.append(env.document.createElement("div"));
+
+  await delay(env.window, 800);
+
+  assert.equal(env.hooks.valueSortActive, false, "_gl must not reset the listing lock");
+  assert.deepEqual(sortedTestIds(env), ["page2-expensive", "page2-cheap"]);
+});
+
+test("Value pick survives pagination URL with _gl under a non-default sortBy", async (t) => {
+  const env = setupDom(
+    sortButtonHtml() +
+      productListHtml([
+        { id: "expensive", name: "Expensive", unitPrice: "£5.00/kg" },
+        { id: "cheap", name: "Cheap", unitPrice: "£2.00/kg" },
+      ]),
+  );
+  t.after(() => {
+    env.hooks.resetObservers();
+    env.dom.window.close();
+  });
+  setAutoSortSetting(env.window, false);
+
+  env.hooks.init();
+  await delay(env.window, 30);
+  openMenu(env);
+  await delay(env.window, 30);
+  valueOption(env).click();
+  await delay(env.window, 30);
+  assert.equal(env.hooks.valueSortActive, true);
+
+  env.window.history.pushState(
+    {},
+    "",
+    "/shop/en-GB/search?query=milk&sortBy=price-ascending&page=2&count=24&_gl=1*xyz#top",
+  );
+  const oldList = env.document.querySelector("#list-content");
+  const template = env.document.createElement("template");
+  template.innerHTML = productListHtml([
+    { id: "page2-expensive", name: "Page2 expensive", unitPrice: "£4.00/kg" },
+    { id: "page2-cheap", name: "Page2 cheap", unitPrice: "£1.50/kg" },
+  ]);
+  oldList.replaceWith(template.content.firstElementChild);
+  env.document.body.append(env.document.createElement("div"));
+
+  await delay(env.window, 800);
+
+  assert.equal(env.hooks.valueSortActive, true, "_gl must not drop the Value choice");
+  assert.deepEqual(sortedTestIds(env), ["page2-cheap", "page2-expensive"]);
+});
+
+// --- Default pick restore: site does nothing, extension must restore ---
+
+test("picking Relevance while Value is active restores site order and label", async (t) => {
+  const env = setupDom(
+    sortButtonHtml() +
+      productListHtml([
+        { id: "expensive", name: "Expensive", unitPrice: "£5.00/kg" },
+        { id: "cheap", name: "Cheap", unitPrice: "£2.00/kg" },
+      ]),
+  );
+  t.after(() => {
+    env.hooks.resetObservers();
+    env.dom.window.close();
+  });
+  installFakeReact(env);
+
+  env.hooks.init();
+  await delay(env.window, 30);
+  assert.equal(env.hooks.valueSortActive, true);
+  assert.deepEqual(sortedTestIds(env), ["cheap", "expensive"]);
+  assert.equal(
+    env.document.querySelector("#sort-dropdown").getAttribute("aria-label"),
+    "Sort products: Value (Unit Price)",
+  );
+
+  // Tesco already thinks Relevance is selected: clicking it does nothing
+  // on the site side (no re-render, no label change).
+  openMenu(env, "relevance", { ignoreSelectedClick: true });
+  await delay(env.window, 30);
+  env.document.querySelector("#sort-dropdown-menu-option-relevance").click();
+  await delay(env.window, 30);
+
+  assert.equal(env.hooks.valueSortActive, false);
+  assert.deepEqual(
+    sortedTestIds(env),
+    ["expensive", "cheap"],
+    "products must return to site-rendered order",
+  );
+  assert.equal(
+    env.document.querySelector("#sort-dropdown").getAttribute("aria-label"),
+    "Sort products: Relevance",
+  );
+
+  // Selected state in a reopened menu reflects the pick.
+  openMenu(env, "relevance");
+  await delay(env.window, 30);
+  assert.equal(
+    env.document
+      .querySelector("#sort-dropdown-menu-option-relevance")
+      .getAttribute("aria-selected"),
+    "true",
+  );
+  assert.equal(valueOption(env).getAttribute("aria-selected"), "false");
+  closeMenu(env);
+
+  // Load-more arrivals after restore stay in site order (appended last).
+  const list = env.document.querySelector("#list-content");
+  const template = env.document.createElement("template");
+  template.innerHTML = cardHtml({ id: "newest", name: "Newest", unitPrice: "£1.00/kg" });
+  list.append(template.content.firstElementChild);
+  await delay(env.window, 500);
+  assert.deepEqual(sortedTestIds(env), ["expensive", "cheap", "newest"]);
 });

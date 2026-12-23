@@ -304,6 +304,71 @@ export function compareByUnitPrice(
   return aComparable.price - bComparable.price;
 }
 
+// --- Native-sort lock ---
+// Auto-sort must never fight the shop's own sort choice. A listing is
+// Locked to native when its URL carries a non-default sort value (reload,
+// Back button, shared link). The listing key is the pathname plus the
+// Search-term parameter only, so pagination, sort changes and incidental
+// Tracking parameters (_gl, aka, ...) never look like a new listing,
+// While a new search term or category starts fresh. Default values in
+// The URL (e.g. Tesco pagination links carrying sortBy=relevance) never lock.
+
+export function nativeSortLockedForUrl(
+  url: URL,
+  param: string,
+  defaultValue: string | null,
+): boolean {
+  const value = url.searchParams.get(param);
+  return value !== null && value !== defaultValue;
+}
+
+export function listingKeyForUrl(url: URL, searchParam: string | null): string {
+  if (!searchParam) {
+    return url.pathname;
+  }
+  const value = url.searchParams.get(searchParam);
+  return value ? `${url.pathname}?${searchParam}=${encodeURIComponent(value)}` : url.pathname;
+}
+
+// --- Site-order snapshot ---
+// The order the site rendered products in, captured before Value sorting
+// Rearranges them. Picking the site's already-selected default sort makes
+// The site do nothing (no re-render), so turning Value off must put
+// Products back by hand. Snapshots only ever reorder within a parent:
+// React owns every wrapper subtree, so a wrapper must never change parent.
+
+export function mergeSiteOrder<T extends Element>(snapshot: T[], current: T[]): T[] {
+  const present = new Set(current);
+  const merged = snapshot.filter((el) => present.has(el));
+  const seen = new Set(merged);
+  for (const el of current) {
+    if (!seen.has(el)) {
+      merged.push(el);
+    }
+  }
+  return merged;
+}
+
+// Appends each element inside its own parent in the given order.
+// Elements whose parent is gone (replaced by a re-render) are skipped.
+export function restoreSiteOrder<T extends Element>(ordered: T[]): void {
+  const byParent = new Map<Element, T[]>();
+  for (const el of ordered) {
+    const parent = el.parentElement;
+    if (!parent) {
+      continue;
+    }
+    const group = byParent.get(parent) ?? [];
+    group.push(el);
+    byParent.set(parent, group);
+  }
+  for (const [parent, elements] of byParent) {
+    for (const el of elements) {
+      parent.append(el);
+    }
+  }
+}
+
 // --- Storage ---
 
 export const STORAGE_KEY_AUTO_SORT = "autoSort" as const;

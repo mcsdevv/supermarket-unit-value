@@ -925,3 +925,351 @@ test("split grids: wrappers never change parent, global order via transforms", a
     assert.equal(w.style.transform, "");
   }
 });
+
+// --- Native-sort override (auto-sort must not fight the shop's own sort) ---
+
+test("auto-sort does not override ?sort=price already in the URL", async (t) => {
+  const env = setupDom(
+    makeSortDropdown() +
+      makeProductGrid([
+        { name: "Expensive", retailUnit: "£5.00 / kg" },
+        { name: "Cheap", retailUnit: "£2.00 / kg" },
+      ]),
+    "https://www.sainsburys.co.uk/groceries/search?searchTerm=milk&sort=price",
+  );
+  t.after(() => {
+    env.hooks.resetObservers();
+    env.dom.window.close();
+  });
+
+  env.hooks.init();
+  await delay(env.window, 40);
+
+  const select = env.hooks.findSortDropdown();
+  assert.equal(env.hooks.valueSortActive, false);
+  assert.equal(select.value, "-relevance");
+  assert.ok(select.querySelector('option[value="value-sort"]'), "Value option still offered");
+  assert.deepEqual(gridNamesInDomOrder(env), ["Expensive", "Cheap"]);
+});
+
+test("native pick stays native through SPA pagination carrying sort=price", async (t) => {
+  const env = setupDom(
+    makeSortDropdown() +
+      makeProductGrid([
+        { name: "Expensive", retailUnit: "£5.00 / kg" },
+        { name: "Cheap", retailUnit: "£2.00 / kg" },
+      ]),
+    SEARCH_URL,
+  );
+  t.after(() => {
+    env.hooks.resetObservers();
+    env.dom.window.close();
+  });
+
+  env.hooks.init();
+  await delay(env.window, 40);
+  const select = env.hooks.findSortDropdown();
+  assert.equal(select.value, "value-sort");
+  assert.deepEqual(gridNamesInDomOrder(env), ["Cheap", "Expensive"]);
+
+  select.value = "price";
+  select.dispatchEvent(new env.window.Event("change", { bubbles: true }));
+  assert.equal(env.hooks.valueSortActive, false);
+
+  env.window.history.pushState({}, "", "/groceries/search?searchTerm=milk&sort=price&page=2");
+  const grid = env.document.querySelector('[data-testid="product-grid"]');
+  grid.replaceChildren();
+  const template = env.document.createElement("template");
+  template.innerHTML = [
+    makeWrapper(0, makeCard({ name: "Page2 expensive", retailUnit: "£4.00 / kg" })),
+    makeWrapper(1, makeCard({ name: "Page2 cheap", retailUnit: "£1.50 / kg" })),
+  ].join("");
+  grid.append(template.content);
+
+  await delay(env.window, 1000);
+
+  assert.equal(env.hooks.valueSortActive, false, "native choice must survive pagination");
+  assert.deepEqual(gridNamesInDomOrder(env), ["Page2 expensive", "Page2 cheap"]);
+});
+
+test("native pick stays native when pagination URL carries the default sort", async (t) => {
+  const env = setupDom(
+    makeSortDropdown() +
+      makeProductGrid([
+        { name: "Expensive", retailUnit: "£5.00 / kg" },
+        { name: "Cheap", retailUnit: "£2.00 / kg" },
+      ]),
+    SEARCH_URL,
+  );
+  t.after(() => {
+    env.hooks.resetObservers();
+    env.dom.window.close();
+  });
+
+  env.hooks.init();
+  await delay(env.window, 40);
+  const select = env.hooks.findSortDropdown();
+  select.value = "price";
+  select.dispatchEvent(new env.window.Event("change", { bubbles: true }));
+  assert.equal(env.hooks.valueSortActive, false);
+
+  env.window.history.pushState({}, "", "/groceries/search?searchTerm=milk&sort=-relevance&page=2");
+  const grid = env.document.querySelector('[data-testid="product-grid"]');
+  grid.replaceChildren();
+  const template = env.document.createElement("template");
+  template.innerHTML = [
+    makeWrapper(0, makeCard({ name: "Page2 expensive", retailUnit: "£4.00 / kg" })),
+    makeWrapper(1, makeCard({ name: "Page2 cheap", retailUnit: "£1.50 / kg" })),
+  ].join("");
+  grid.append(template.content);
+
+  await delay(env.window, 1000);
+
+  assert.equal(env.hooks.valueSortActive, false);
+  assert.deepEqual(gridNamesInDomOrder(env), ["Page2 expensive", "Page2 cheap"]);
+});
+
+test("Value choice survives pagination carrying sort=price (auto-sort off)", async (t) => {
+  const env = setupDom(
+    makeSortDropdown() +
+      makeProductGrid([
+        { name: "Expensive", retailUnit: "£5.00 / kg" },
+        { name: "Cheap", retailUnit: "£2.00 / kg" },
+      ]),
+    SEARCH_URL,
+  );
+  t.after(() => {
+    env.hooks.resetObservers();
+    env.dom.window.close();
+  });
+
+  setAutoSortSetting(env.window, false);
+  env.hooks.init();
+  await delay(env.window, 40);
+  const select = env.hooks.findSortDropdown();
+  select.value = env.hooks.VALUE_OPTION_ID;
+  select.dispatchEvent(new env.window.Event("change", { bubbles: true }));
+  assert.deepEqual(gridNamesInDomOrder(env), ["Cheap", "Expensive"]);
+
+  env.window.history.pushState({}, "", "/groceries/search?searchTerm=milk&sort=price&page=2");
+  const grid = env.document.querySelector('[data-testid="product-grid"]');
+  grid.replaceChildren();
+  const template = env.document.createElement("template");
+  template.innerHTML = [
+    makeWrapper(0, makeCard({ name: "Page2 expensive", retailUnit: "£4.00 / kg" })),
+    makeWrapper(1, makeCard({ name: "Page2 cheap", retailUnit: "£1.50 / kg" })),
+  ].join("");
+  grid.append(template.content);
+
+  await delay(env.window, 1000);
+
+  assert.equal(env.hooks.valueSortActive, true, "Value choice must survive pagination");
+  assert.equal(select.value, "value-sort");
+  assert.deepEqual(gridNamesInDomOrder(env), ["Page2 cheap", "Page2 expensive"]);
+});
+
+test("auto-sort applies again on a new search after a native pick", async (t) => {
+  const env = setupDom(
+    makeSortDropdown() +
+      makeProductGrid([
+        { name: "Expensive", retailUnit: "£5.00 / kg" },
+        { name: "Cheap", retailUnit: "£2.00 / kg" },
+      ]),
+    SEARCH_URL,
+  );
+  t.after(() => {
+    env.hooks.resetObservers();
+    env.dom.window.close();
+  });
+
+  env.hooks.init();
+  await delay(env.window, 40);
+  const select = env.hooks.findSortDropdown();
+  select.value = "price";
+  select.dispatchEvent(new env.window.Event("change", { bubbles: true }));
+  assert.equal(env.hooks.valueSortActive, false);
+
+  env.window.history.pushState({}, "", "/groceries/search?searchTerm=bread");
+  const grid = env.document.querySelector('[data-testid="product-grid"]');
+  grid.replaceChildren();
+  const template = env.document.createElement("template");
+  template.innerHTML = [
+    makeWrapper(0, makeCard({ name: "Loaf expensive", retailUnit: "£3.00 / kg" })),
+    makeWrapper(1, makeCard({ name: "Loaf cheap", retailUnit: "£1.00 / kg" })),
+  ].join("");
+  grid.append(template.content);
+
+  await delay(env.window, 1000);
+
+  assert.equal(env.hooks.valueSortActive, true, "auto-sort should apply on the new search");
+  assert.deepEqual(gridNamesInDomOrder(env), ["Loaf cheap", "Loaf expensive"]);
+});
+
+// --- Listing key: incidental params (aka=1) must not reset the listing ---
+
+test("native default pick stays native when pagination URL carries aka=1", async (t) => {
+  const env = setupDom(
+    makeSortDropdown() +
+      makeProductGrid([
+        { name: "Expensive", retailUnit: "£5.00 / kg" },
+        { name: "Cheap", retailUnit: "£2.00 / kg" },
+      ]),
+    SEARCH_URL,
+  );
+  t.after(() => {
+    env.hooks.resetObservers();
+    env.dom.window.close();
+  });
+
+  env.hooks.init();
+  await delay(env.window, 40);
+  const select = env.hooks.findSortDropdown();
+  assert.equal(select.value, "value-sort");
+
+  // User explicitly picks the native default sort.
+  select.value = "-relevance";
+  select.dispatchEvent(new env.window.Event("change", { bubbles: true }));
+  assert.equal(env.hooks.valueSortActive, false);
+
+  env.window.history.pushState(
+    {},
+    "",
+    "/groceries/search?searchTerm=milk&sort=-relevance&page=2&aka=1",
+  );
+  const grid = env.document.querySelector('[data-testid="product-grid"]');
+  grid.replaceChildren();
+  const template = env.document.createElement("template");
+  template.innerHTML = [
+    makeWrapper(0, makeCard({ name: "Page2 expensive", retailUnit: "£4.00 / kg" })),
+    makeWrapper(1, makeCard({ name: "Page2 cheap", retailUnit: "£1.50 / kg" })),
+  ].join("");
+  grid.append(template.content);
+
+  await delay(env.window, 1000);
+
+  assert.equal(env.hooks.valueSortActive, false, "aka=1 must not reset the listing lock");
+  assert.deepEqual(gridNamesInDomOrder(env), ["Page2 expensive", "Page2 cheap"]);
+});
+
+test("Value pick survives pagination URL with aka=1 under sort=price", async (t) => {
+  const env = setupDom(
+    makeSortDropdown() +
+      makeProductGrid([
+        { name: "Expensive", retailUnit: "£5.00 / kg" },
+        { name: "Cheap", retailUnit: "£2.00 / kg" },
+      ]),
+    SEARCH_URL,
+  );
+  t.after(() => {
+    env.hooks.resetObservers();
+    env.dom.window.close();
+  });
+
+  setAutoSortSetting(env.window, false);
+  env.hooks.init();
+  await delay(env.window, 40);
+  const select = env.hooks.findSortDropdown();
+  select.value = env.hooks.VALUE_OPTION_ID;
+  select.dispatchEvent(new env.window.Event("change", { bubbles: true }));
+  assert.equal(env.hooks.valueSortActive, true);
+
+  env.window.history.pushState({}, "", "/groceries/search?searchTerm=milk&sort=price&page=2&aka=1");
+  const grid = env.document.querySelector('[data-testid="product-grid"]');
+  grid.replaceChildren();
+  const template = env.document.createElement("template");
+  template.innerHTML = [
+    makeWrapper(0, makeCard({ name: "Page2 expensive", retailUnit: "£4.00 / kg" })),
+    makeWrapper(1, makeCard({ name: "Page2 cheap", retailUnit: "£1.50 / kg" })),
+  ].join("");
+  grid.append(template.content);
+
+  await delay(env.window, 1000);
+
+  assert.equal(env.hooks.valueSortActive, true, "aka=1 must not drop the Value choice");
+  assert.deepEqual(gridNamesInDomOrder(env), ["Page2 cheap", "Page2 expensive"]);
+});
+
+// --- Default pick restore: site does nothing, extension must restore ---
+
+test("picking -relevance while Value is active restores site order and grid areas", async (t) => {
+  const env = setupDom(
+    makeSortDropdown() +
+      makeProductGrid([
+        { name: "Expensive", retailUnit: "£5.00 / kg" },
+        { name: "Cheap", retailUnit: "£2.00 / kg" },
+      ]),
+    SEARCH_URL,
+  );
+  t.after(() => {
+    env.hooks.resetObservers();
+    env.dom.window.close();
+  });
+
+  env.hooks.init();
+  await delay(env.window, 40);
+  assert.equal(env.hooks.valueSortActive, true);
+  assert.deepEqual(gridNamesInDomOrder(env), ["Cheap", "Expensive"]);
+  assert.deepEqual(gridAreasInDomOrder(env), ["item0", "item1"]);
+
+  // Site already thinks -relevance is selected: no re-render follows.
+  const select = env.hooks.findSortDropdown();
+  select.value = "-relevance";
+  select.dispatchEvent(new env.window.Event("change", { bubbles: true }));
+  await delay(env.window, 30);
+
+  assert.equal(env.hooks.valueSortActive, false);
+  assert.deepEqual(
+    gridNamesInDomOrder(env),
+    ["Expensive", "Cheap"],
+    "products must return to site-rendered order",
+  );
+  assert.deepEqual(gridAreasInDomOrder(env), ["item0", "item1"]);
+  const areaByName = new Map(
+    gridCards(env).map((w) => [
+      w.querySelector('[data-testid="product-name"]').textContent,
+      w.style.gridArea,
+    ]),
+  );
+  assert.equal(areaByName.get("Expensive"), "item0");
+  assert.equal(areaByName.get("Cheap"), "item1");
+});
+
+test("default pick on split grids removes transforms and restores per-grid site order", async (t) => {
+  const grid1 =
+    '<div data-testid="product-grid" id="search-product-grid">' +
+    makeWrapper(0, makeCard({ name: "Dear A", retailUnit: "£5.00 / kg" })) +
+    makeWrapper(1, makeCard({ name: "Cheap A", retailUnit: "£2.00 / kg" })) +
+    "</div>";
+  const grid2 =
+    '<div data-testid="product-grid" id="search-product-grid">' +
+    makeWrapper(0, makeCard({ name: "Mid B", retailUnit: "£4.00 / kg" })) +
+    makeWrapper(1, makeCard({ name: "Cheapest B", retailUnit: "£1.00 / kg" })) +
+    makeWrapper(2, makeCard({ name: "Mid C", retailUnit: "£3.00 / kg" })) +
+    "</div>";
+  const env = setupDom(makeSortDropdown() + grid1 + grid2, SEARCH_URL);
+  t.after(() => {
+    env.hooks.resetObservers();
+    env.dom.window.close();
+  });
+
+  env.hooks.init();
+  await delay(env.window, 40);
+  assert.equal(env.hooks.valueSortActive, true);
+
+  const select = env.hooks.findSortDropdown();
+  select.value = "-relevance";
+  select.dispatchEvent(new env.window.Event("change", { bubbles: true }));
+  await delay(env.window, 30);
+
+  assert.equal(env.hooks.valueSortActive, false);
+  for (const w of env.document.querySelectorAll('[data-testid="tracking-product-view"]')) {
+    assert.equal(w.style.transform, "", "transforms must be removed");
+  }
+  const grids = [...env.document.querySelectorAll('[data-testid="product-grid"]')];
+  const namesIn = (grid) =>
+    [...grid.querySelectorAll(':scope > [data-testid="tracking-product-view"]')].map(
+      (w) => w.querySelector('[data-testid="product-name"]').textContent,
+    );
+  assert.deepEqual(namesIn(grids[0]), ["Dear A", "Cheap A"]);
+  assert.deepEqual(namesIn(grids[1]), ["Mid B", "Cheapest B", "Mid C"]);
+});
