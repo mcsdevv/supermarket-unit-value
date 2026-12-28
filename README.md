@@ -40,18 +40,18 @@ Products without a unit price are moved to the bottom of the list.
 ### From source
 
 1. Download or clone this repository
-2. Run `bun install && bun run build`
+2. Run `pnpm install && pnpm run build`
 3. Open `chrome://extensions` in Chrome
 4. Enable "Developer mode" (top right)
 5. Click "Load unpacked" and select the `dist/` folder
 
 ## Build from Source
 
-Requires [Bun](https://bun.sh/).
+Requires [Node.js](https://nodejs.org/) 26 and [pnpm](https://pnpm.io/) (the version is pinned in `package.json`; Corepack users get it automatically).
 
 ```sh
-bun install
-bun run build
+pnpm install
+pnpm run build
 ```
 
 The built extension files will be in `dist/`.

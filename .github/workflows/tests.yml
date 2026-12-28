@@ -13,15 +13,20 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: oven-sh/setup-bun@v2
+      - uses: pnpm/action-setup@v4
 
-      - run: bun install --frozen-lockfile
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
 
       - name: Typecheck, lint, and format
-        run: bun run check
+        run: pnpm run check
 
       - name: Build (production)
-        run: bun run build:prod
+        run: pnpm run build:prod
 
       - name: Test
-        run: bun run test
+        run: pnpm run test

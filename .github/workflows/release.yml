@@ -35,25 +35,26 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - uses: oven-sh/setup-bun@v2
+      - uses: pnpm/action-setup@v4
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 26
+          cache: pnpm
 
-      - run: bun install --frozen-lockfile
+      - run: pnpm install --frozen-lockfile
 
       - name: Typecheck, lint, and format
-        run: bun run check
+        run: pnpm run check
 
       - name: Test
-        run: bun run test
+        run: pnpm run test
 
       - name: Release
         id: release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: bunx semantic-release
+        run: pnpm exec semantic-release
 
       - name: Authenticate to Google Cloud
         id: google-auth
@@ -91,7 +92,9 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: oven-sh/setup-bun@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
 
       - name: Authenticate to Google Cloud
         id: google-auth
@@ -124,7 +127,7 @@ jobs:
           CWS_SERVICE_ACCOUNT: ${{ vars.CWS_SERVICE_ACCOUNT }}
         run: |
           if [ "$CWS_MANUAL_ACTION" = "check" ]; then
-            bun scripts/publish-chrome-web-store.mjs --check --manual
+            node scripts/publish-chrome-web-store.mjs --check --manual
           else
-            bun scripts/publish-chrome-web-store.mjs --publish --zip supermarket-unit-value.zip --tag "$CWS_TAG" --manual
+            node scripts/publish-chrome-web-store.mjs --publish --zip supermarket-unit-value.zip --tag "$CWS_TAG" --manual
           fi

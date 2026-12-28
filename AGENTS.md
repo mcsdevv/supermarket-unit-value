@@ -6,11 +6,11 @@ All test files must be placed in the `tests/` directory. Do not add test files t
 
 ## Package Manager
 
-Bun is the only package manager for this project. Do not use npm, yarn, or pnpm.
+pnpm is the only package manager for this project. Do not use npm, yarn, or Bun. The pnpm version is pinned in `package.json` (`packageManager`); Node 26 is the CI runtime.
 
 ## Build Verification
 
-Before stating work is complete, run `bun run build`, `bun run check` and `bun run test` to verify the application builds and passes typecheck, lint, formatting, and tests. Use `bun run test`, not `bun test`. If any command fails, fix the errors and repeat until all pass.
+Before stating work is complete, run `pnpm run build`, `pnpm run check` and `pnpm run test` to verify the application builds and passes typecheck, lint, formatting, and tests. Use `pnpm run test`, not `pnpm test`. If any command fails, fix the errors and repeat until all pass.
 
 ## Commit Messages
 
